@@ -4,7 +4,8 @@ import '../chat_models.dart';
 import 'phone_auth.dart';
 
 abstract interface class Profiles {
-  Future<void> register(PhoneSession session);
+  Future<Profile?> register(PhoneSession session);
+  Future<Profile> createProfile(PhoneSession session, String name, String bio);
   Stream<Profile> watchProfile(String uid);
   Future<Profile?> findByPhone(String number);
   Future<void> updateProfile(PhoneSession session, String name, String bio);
@@ -29,30 +30,58 @@ class FirestoreProfiles implements Profiles {
       _db.collection('phoneDirectory');
 
   @override
-  Future<void> register(PhoneSession session) async {
+  Future<Profile?> register(PhoneSession session) {
     final user = _users.doc(session.uid);
     final profile = _profiles.doc(session.uid);
     final phone = _directory.doc(session.phoneNumber);
-    await _db.runTransaction((transaction) async {
+    return _db.runTransaction((transaction) async {
       final current = await transaction.get(user);
-      final publicProfile = await transaction.get(profile);
-      final name =
-          publicProfile.data()?['displayName'] as String? ?? 'Loop Chat user';
-      if (!publicProfile.exists) {
-        transaction.set(profile, {
-          'displayName': name,
-          'bio': '',
-          'photoUrl': '',
-        });
-      }
+      final saved = (await transaction.get(profile)).data();
       transaction.set(user, {
         'uid': session.uid,
         'phoneNumber': session.phoneNumber,
         if (!current.exists) 'createdAt': FieldValue.serverTimestamp(),
         'lastSeen': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
-      transaction.set(phone, {'uid': session.uid, 'displayName': name});
+      if (saved == null) return null;
+      final existing = _readProfile(session.uid, saved);
+      transaction.set(phone, {
+        'uid': session.uid,
+        'displayName': existing.name,
+      });
+      return existing;
     });
+  }
+
+  @override
+  Future<Profile> createProfile(
+    PhoneSession session,
+    String name,
+    String bio,
+  ) async {
+    final profile = _profiles.doc(session.uid);
+    final existing = (await profile.get(
+      const GetOptions(source: Source.server),
+    )).data();
+    if (existing != null) return _readProfile(session.uid, existing);
+
+    final result = Profile(
+      uid: session.uid,
+      name: name.trim(),
+      bio: bio.trim(),
+    );
+    final batch = _db.batch();
+    batch.set(profile, {
+      'displayName': result.name,
+      'bio': result.bio,
+      'photoUrl': '',
+    });
+    batch.set(_directory.doc(session.phoneNumber), {
+      'uid': result.uid,
+      'displayName': result.name,
+    });
+    await batch.commit();
+    return result;
   }
 
   @override
@@ -60,14 +89,13 @@ class FirestoreProfiles implements Profiles {
       .doc(uid)
       .snapshots()
       .where((snapshot) => snapshot.exists)
-      .map((snapshot) {
-        final value = snapshot.data()!;
-        return Profile(
-          uid: uid,
-          name: value['displayName'] as String,
-          bio: value['bio'] as String,
-        );
-      });
+      .map((snapshot) => _readProfile(uid, snapshot.data()!));
+
+  Profile _readProfile(String uid, Map<String, dynamic> data) => Profile(
+    uid: uid,
+    name: data['displayName'] as String,
+    bio: data['bio'] as String,
+  );
 
   @override
   Future<Profile?> findByPhone(String number) async {

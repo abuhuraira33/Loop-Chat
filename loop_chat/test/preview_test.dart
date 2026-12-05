@@ -37,10 +37,6 @@ void main() {
       });
     }
 
-    await capture('welcome');
-    await tester.ensureVisible(find.text('Open Loop Chat'));
-    await tester.tap(find.text('Open Loop Chat'));
-    await tester.pumpAndSettle();
     await capture('chats');
     await tester.tap(find.text('Abdul Ahad'));
     await tester.pumpAndSettle();

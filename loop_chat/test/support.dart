@@ -75,6 +75,16 @@ class TestAuth implements PhoneAuth {
 }
 
 class TestBackend implements Profiles, Messaging {
+  TestBackend({bool hasProfile = true}) {
+    if (hasProfile) {
+      _profiles[owner.uid] = const Profile(
+        uid: 'owner',
+        name: 'Existing Loop User',
+        bio: 'Already set up',
+      );
+    }
+  }
+
   final _profiles = {friend.uid: friend, other.uid: other};
   final _numbers = {friendNumber: friend.uid, otherNumber: other.uid};
   final _profileChanges = StreamController<Profile>.broadcast();
@@ -91,14 +101,33 @@ class TestBackend implements Profiles, Messaging {
     ],
   };
   bool failSend = false;
+  bool failProfileSave = false;
+  Completer<void>? profileSaveGate;
+  int profileSaves = 0;
 
   @override
-  Future<void> register(PhoneSession session) async {
-    _profiles.putIfAbsent(
-      session.uid,
-      () => Profile(uid: session.uid, name: 'Loop Chat user'),
-    );
+  Future<Profile?> register(PhoneSession session) async {
+    final profile = _profiles[session.uid];
+    if (profile != null) _numbers[session.phoneNumber] = session.uid;
+    return profile;
+  }
+
+  @override
+  Future<Profile> createProfile(
+    PhoneSession session,
+    String name,
+    String bio,
+  ) async {
+    profileSaves++;
+    await profileSaveGate?.future;
+    if (failProfileSave) {
+      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+    }
     _numbers[session.phoneNumber] = session.uid;
+    return _profiles.putIfAbsent(
+      session.uid,
+      () => Profile(uid: session.uid, name: name.trim(), bio: bio.trim()),
+    );
   }
 
   @override

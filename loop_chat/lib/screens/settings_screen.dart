@@ -4,6 +4,7 @@ import '../chat_store.dart';
 import '../theme.dart';
 import '../widgets/shared.dart';
 import '../services/errors.dart';
+import '../widgets/profile_fields.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.store});
@@ -73,6 +74,7 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 PersonAvatar(
                   name: store.name,
+                  photo: store.profilePhotoImage,
                   color: const Color(0xFFCFE5DE),
                   radius: 38,
                 ),
@@ -250,29 +252,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
       child: Form(
         key: _form,
         child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                key: const Key('profile-name'),
-                controller: _name,
-                maxLength: 32,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Name'),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Please enter a name.'
-                    : null,
-              ),
-              const SizedBox(height: 16),
-              TextFormField(
-                key: const Key('profile-bio'),
-                controller: _bio,
-                maxLength: 100,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'About you'),
-              ),
-            ],
-          ),
+          child: ProfileFields(name: _name, bio: _bio),
         ),
       ),
     ),

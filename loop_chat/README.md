@@ -26,7 +26,7 @@ The Android package is `com.ibad.loopchat`. Firebase is configured for `loop-cha
 ## Verify with two accounts
 
 1. Run the debug build on two Android devices or emulator instances. On the first, sign in as account A. On the second, sign in as account B. For a test-number run, use the numbers and codes configured in the Console.
-2. In each account, open Loop Chat, go to **You → Edit profile**, and choose different names.
+2. For each new account, enter a name on **Profile Setup** and save. Returning accounts open **Chats** directly. To distinguish existing accounts during the test, change their names in **You → Edit profile**.
 3. On A, select **People**, enter B's full number, and choose **Find by phone**. Send a message. On B, the conversation should appear under **Chats** without a refresh.
 4. Open that conversation on B, confirm the message arrived, and reply. Confirm the reply arrives while A's chat is open and the sent message shows a read receipt.
 5. Fully close and reopen both apps. Verify that each session is restored and the conversation and messages are still present. Sign out from **You** and verify that sign-in is required again.
@@ -42,6 +42,8 @@ The Android package is `com.ibad.loopchat`. Firebase is configured for `loop-cha
 | `chats/{chatId}/messages/{messageId}` | Sender, recipient, text, timestamp, and read status. Access is restricted to participants. Only the recipient can set the read receipt. |
 
 Authentication, profile lookup, and messaging use Firebase. Theme, accent, favorites, **Delete for me**, and **Clear for me** use local preferences. They are scoped to the Firebase account where applicable. Legacy demo users and messages are outside the Firestore data model.
+
+The optional profile photo is saved on the device for the signed-in account. Cross-device photos require a provisioned Cloud Storage for Firebase bucket, Storage rules for profile photos, and an app upload that writes the resulting photo reference to `profiles/{uid}.photoUrl`.
 
 ## Local checks
 

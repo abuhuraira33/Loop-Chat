@@ -27,11 +27,13 @@ class PersonAvatar extends StatelessWidget {
     required this.color,
     this.online = false,
     this.radius = 26,
+    this.photo,
   });
   final String name;
   final Color color;
   final bool online;
   final double radius;
+  final ImageProvider? photo;
   @override
   Widget build(BuildContext context) {
     final initials = name
@@ -47,6 +49,8 @@ class PersonAvatar extends StatelessWidget {
         CircleAvatar(
           radius: radius,
           backgroundColor: color,
+          foregroundImage: photo,
+          onForegroundImageError: photo == null ? null : (_, _) {},
           child: Text(
             initials.toUpperCase(),
             style: TextStyle(

@@ -272,6 +272,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPressed: () => _selectTab(2),
                 icon: PersonAvatar(
                   name: widget.store.name,
+                  photo: store.profilePhotoImage,
                   color: const Color(0xFFCFE5DE),
                   radius: 19,
                 ),

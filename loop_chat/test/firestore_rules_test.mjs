@@ -11,6 +11,7 @@ const alice = { uid: 'A_alice', phone: '+923001234567' };
 const bob = { uid: 'z_bob', phone: '+923001234568' };
 const eve = { uid: 'eve', phone: '+923001234569' };
 const firstChat = 'chats/A_alice~z_bob';
+const newUser = { uid: 'new_user', phone: '+923001234570' };
 
 function credentials(user) {
   if (!user) return {};
@@ -61,6 +62,23 @@ function register(user) {
     write(`phoneDirectory/${user.phone}`, { uid: user.uid, displayName: user.uid }),
   );
 }
+
+test('first sign-in can register privately and publish the profile in a later batch', async () => {
+  await status(await commit(newUser,
+    write(`users/${newUser.uid}`, { uid: newUser.uid, phoneNumber: newUser.phone }, { timestamps: ['createdAt', 'lastSeen'] }),
+  ), 200);
+  await status(await request(newUser, `/profiles/${newUser.uid}`), 404);
+  await status(await request(newUser, `/phoneDirectory/${newUser.phone}`), 404);
+
+  const profile = write(`profiles/${newUser.uid}`, { displayName: 'New User', bio: '', photoUrl: '' });
+  const directory = write(`phoneDirectory/${newUser.phone}`, { uid: newUser.uid, displayName: 'New User' });
+  await status(await commit(newUser, directory), 403);
+  await status(await commit(newUser, profile, directory), 200);
+  const saved = await status(await request(newUser, `/profiles/${newUser.uid}`), 200);
+  const entry = await status(await request(newUser, `/phoneDirectory/${newUser.phone}`), 200);
+  assert.equal(saved.fields.displayName.stringValue, 'New User');
+  assert.equal(entry.fields.displayName.stringValue, 'New User');
+});
 
 function send(user, peer, chat, id, { create = false, sender = user.uid, text = id } = {}) {
   return commit(user,

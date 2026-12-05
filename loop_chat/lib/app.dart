@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import 'chat_store.dart';
 import 'preferences.dart';
 import 'screens/auth_screen.dart';
-import 'screens/welcome_screen.dart';
+import 'screens/home_screen.dart';
+import 'screens/profile_setup_screen.dart';
 import 'services/errors.dart';
 import 'services/firestore_chat.dart';
 import 'services/phone_auth.dart';
@@ -103,7 +104,8 @@ class _SignedInState extends State<_SignedIn> {
     AnimatedBuilder(
       animation: store,
       builder: (context, _) {
-        if (store.ready) return WelcomeScreen(store: store);
+        if (store.ready) return HomeScreen(store: store);
+        if (store.needsProfileSetup) return ProfileSetupScreen(store: store);
         if (store.connectionError case final error?) {
           return _Problem(
             title: 'Could not load your account',

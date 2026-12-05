@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,6 +21,24 @@ class LoopPreferences extends ChangeNotifier {
     (accent) => accent.index == _prefs.getInt('accent_color'),
     orElse: () => AppThemeColor.teal,
   );
+
+  Uint8List? profilePhoto(String uid) {
+    final value = _prefs.getString('profile_photo:$uid');
+    if (value == null) return null;
+    try {
+      return base64Decode(value);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<void> saveProfilePhoto(String uid, Uint8List? bytes) async {
+    final key = 'profile_photo:$uid';
+    final saved = bytes == null
+        ? await _prefs.remove(key)
+        : await _prefs.setString(key, base64Encode(bytes));
+    if (!saved) throw StateError('Could not save the profile photo.');
+  }
 
   void setDarkMode(bool value) {
     unawaited(

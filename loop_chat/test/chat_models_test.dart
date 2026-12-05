@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:loop_chat/chat_models.dart';
 import 'package:loop_chat/preferences.dart';
@@ -35,6 +37,28 @@ void main() {
     expect(directChatId('A', 'z'), 'A~z');
     expect(() => directChatId('z', 'z'), throwsArgumentError);
   });
+
+  test(
+    'profile photo persists only for the account that selected it',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = LoopPreferences(
+        await SharedPreferences.getInstance(),
+      );
+      addTearDown(preferences.dispose);
+      await preferences.saveProfilePhoto(
+        'owner',
+        Uint8List.fromList([1, 2, 3]),
+      );
+
+      final restored = LoopPreferences(await SharedPreferences.getInstance());
+      addTearDown(restored.dispose);
+      expect(restored.profilePhoto('owner'), orderedEquals([1, 2, 3]));
+      expect(restored.profilePhoto('other'), isNull);
+      await restored.saveProfilePhoto('owner', null);
+      expect(restored.profilePhoto('owner'), isNull);
+    },
+  );
 
   test(
     'favorites and clear/delete preferences are local and account scoped',

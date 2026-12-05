@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:loop_chat/screens/home_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
@@ -16,9 +19,6 @@ Future<void> openApp(
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(await testApp(backend: backend));
   await tester.pumpAndSettle();
-  await tester.ensureVisible(find.text('Open Loop Chat'));
-  await tester.tap(find.text('Open Loop Chat'));
-  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -32,7 +32,9 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(await testApp(auth: auth));
+      await tester.pumpWidget(
+        await testApp(auth: auth, backend: TestBackend(hasProfile: false)),
+      );
       await tester.pumpAndSettle();
       final send = find.byKey(const Key('generate-otp'));
       final phone = find.byKey(const Key('phone-input'));
@@ -71,7 +73,8 @@ void main() {
       await tester.enterText(input, '654321');
       await tester.tap(verify);
       await tester.pumpAndSettle();
-      expect(find.text('Open Loop Chat'), findsOneWidget);
+      expect(find.text('Profile Setup'), findsOneWidget);
+      expect(find.byType(HomeScreen), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -97,8 +100,93 @@ void main() {
     auth.autoVerify = true;
     await tester.tap(find.byKey(const Key('generate-otp')));
     await tester.pumpAndSettle();
-    expect(find.text('Open Loop Chat'), findsOneWidget);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.text('Profile Setup'), findsNothing);
+    await tester.tap(find.text('You'));
+    await tester.pumpAndSettle();
+    expect(find.text('Existing Loop User'), findsOneWidget);
+    expect(find.text('Already set up'), findsOneWidget);
   });
+
+  testWidgets(
+    'profile setup validates, keeps its draft on failure and waits for save',
+    (tester) async {
+      final backend = TestBackend(hasProfile: false)..failProfileSave = true;
+      await openApp(tester, size: const Size(320, 640), backend: backend);
+      final name = find.byKey(const Key('profile-name'));
+      final bio = find.byKey(const Key('profile-bio'));
+      final save = find.byKey(const Key('save-profile'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(find.text('Please enter a name.'), findsOneWidget);
+      expect(backend.profileSaves, 0);
+
+      await tester.enterText(name, '  New Loop User  ');
+      await tester.enterText(bio, 'First profile');
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Could not connect. Check your internet connection and try again.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('  New Loop User  '), findsOneWidget);
+      expect(find.text('First profile'), findsOneWidget);
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(await backend.findByPhone(owner.phoneNumber), isNull);
+
+      final gate = Completer<void>();
+      backend
+        ..failProfileSave = false
+        ..profileSaveGate = gate;
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pump();
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      final profile = await backend.findByPhone(owner.phoneNumber);
+      expect(profile?.name, 'New Loop User');
+      expect(profile?.bio, 'First profile');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'restored session resumes incomplete setup and skips it after save',
+    (tester) async {
+      final backend = TestBackend(hasProfile: false);
+      await openApp(tester, backend: backend);
+      expect(find.text('Profile Setup'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(await testApp(backend: backend));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile Setup'), findsOneWidget);
+      expect(find.byKey(const Key('phone-input')), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('profile-name')),
+        'Setup complete',
+      );
+      final save = find.byKey(const Key('save-profile'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(await testApp(backend: backend));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.text('Profile Setup'), findsNothing);
+      expect(backend.profileSaves, 1);
+    },
+  );
 
   testWidgets('search, send error with retained draft, live reply and back', (
     tester,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -45,6 +46,7 @@ class ChatStore extends ChangeNotifier {
   List<Conversation> _conversations = [];
   bool _disposed = false;
   bool ready = false;
+  bool needsProfileSetup = false;
   bool connecting = false;
   bool chatsLoading = true;
   bool signingOut = false;
@@ -56,6 +58,11 @@ class ChatStore extends ChangeNotifier {
   String get phoneNumber => session.phoneNumber;
   String get name => _ownProfile?.name ?? 'Loop Chat user';
   String get bio => _ownProfile?.bio ?? '';
+  late Uint8List? profilePhoto = preferences.profilePhoto(uid);
+  ImageProvider? get profilePhotoImage {
+    final bytes = profilePhoto;
+    return bytes == null ? null : MemoryImage(bytes);
+  }
 
   List<Contact> get contacts =>
       _contacts.values.toList()
@@ -90,30 +97,18 @@ class ChatStore extends ChangeNotifier {
   int get unreadCount => chats.where(hasUnread).length;
 
   Future<void> connect() async {
-    if (connecting || ready) return;
+    if (connecting || ready || needsProfileSetup) return;
     connecting = true;
     connectionError = null;
     _changed();
     try {
-      await _profiles.register(session);
+      final profile = await _profiles.register(session);
       if (_disposed) return;
-      _ownSubscription = _profiles
-          .watchProfile(uid)
-          .listen(
-            (profile) {
-              _ownProfile = profile;
-              _changed();
-            },
-            onError: (Object error) {
-              connectionError = serviceError(
-                error,
-                'Could not load your profile.',
-              );
-              _changed();
-            },
-          );
-      retryChats();
-      ready = true;
+      if (profile == null) {
+        needsProfileSetup = true;
+      } else {
+        _openProfile(profile);
+      }
     } catch (error) {
       connectionError = serviceError(
         error,
@@ -123,6 +118,44 @@ class ChatStore extends ChangeNotifier {
       connecting = false;
       _changed();
     }
+  }
+
+  Future<void> completeProfile(
+    String name,
+    String bio,
+    Uint8List? photo,
+  ) async {
+    if (!needsProfileSetup) return;
+    if (photo != null || profilePhoto != null) {
+      await preferences.saveProfilePhoto(uid, photo);
+      if (_disposed) return;
+      profilePhoto = photo;
+    }
+    final profile = await _profiles.createProfile(session, name, bio);
+    if (_disposed) return;
+    _openProfile(profile);
+  }
+
+  void _openProfile(Profile profile) {
+    _ownProfile = profile;
+    needsProfileSetup = false;
+    ready = true;
+    _ownSubscription = _profiles
+        .watchProfile(uid)
+        .listen(
+          (profile) {
+            _ownProfile = profile;
+            _changed();
+          },
+          onError: (Object error) {
+            connectionError = serviceError(
+              error,
+              'Could not load your profile.',
+            );
+            _changed();
+          },
+        );
+    retryChats();
   }
 
   void retryChats() {
