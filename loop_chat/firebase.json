@@ -1,0 +1,27 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "loop-chat-e9f8e",
+          "appId": "1:442208260734:android:74268b46d390a76ef8fe2f",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "loop-chat-e9f8e",
+          "configurations": {
+            "android": "1:442208260734:android:74268b46d390a76ef8fe2f",
+            "macos": "1:442208260734:ios:deac2a24c08a385cf8fe2f",
+            "web": "1:442208260734:web:9e409e7f049094caf8fe2f",
+            "windows": "1:442208260734:web:4f495c80d1579ec6f8fe2f"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}

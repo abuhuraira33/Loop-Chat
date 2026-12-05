@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import '../demo_store.dart';
+import '../chat_store.dart';
 import '../widgets/shared.dart';
 import 'home_screen.dart';
 
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key, required this.store});
-  final DemoStore store;
+  final ChatStore store;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -45,11 +45,7 @@ class WelcomeScreen extends StatelessWidget {
                       children: [
                         const Row(
                           children: [
-                            PersonAvatar(
-                              name: 'Abdul Ahad',
-                              color: Color(0xFFCFE5DE),
-                              online: true,
-                            ),
+                            LoopMark(size: 48),
                             SizedBox(width: 12),
                             Expanded(
                               child: Text(
@@ -117,7 +113,7 @@ class WelcomeScreen extends StatelessWidget {
                     const SizedBox(height: 18),
                     Center(
                       child: Text(
-                        'VERIFIED SESSION  •  ${store.countryCode} ${store.phoneNumber}',
+                        'VERIFIED SESSION  •  ${store.phoneNumber}',
                         style: TextStyle(
                           fontSize: 10,
                           letterSpacing: 1.4,

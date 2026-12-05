@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../demo_store.dart';
+import '../chat_models.dart';
+import '../chat_store.dart';
+import '../services/errors.dart';
 import '../widgets/shared.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -11,7 +15,7 @@ class ChatScreen extends StatefulWidget {
     this.isEmbedded = false,
   });
 
-  final DemoStore store;
+  final ChatStore store;
   final Contact contact;
   final bool isEmbedded;
 
@@ -26,10 +30,120 @@ class _ChatScreenState extends State<ChatScreen> {
   final _searchController = TextEditingController();
 
   bool _isSearching = false;
+  bool _sending = false;
+  bool _loading = false;
+  bool _reading = false;
+  bool _readScheduled = false;
   String _searchQuery = '';
+  String? _loadError;
+  String? _receiptError;
+  String? _sendError;
+  List<Message> _messages = [];
+  final _submittedReads = <String>{};
+  StreamSubscription<List<Message>>? _subscription;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_subscribe);
+    _subscribe();
+  }
+
+  void _subscribe() {
+    if (widget.contact.conversation == null || _subscription != null) return;
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    _subscription = widget.store
+        .watchMessages(widget.contact)
+        .listen(
+          (messages) {
+            if (!mounted) return;
+            final latest = messages.lastOrNull;
+            final hasNewMessage =
+                latest != null && latest.id != _messages.lastOrNull?.id;
+            final nearBottom =
+                !_scroll.hasClients || _scroll.position.pixels <= 120;
+            setState(() {
+              _messages = messages;
+              _loading = false;
+            });
+            _submittedReads.retainAll({
+              for (final message in messages)
+                if (!message.isRead) message.id,
+            });
+            if (hasNewMessage && nearBottom) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _scrollToBottom();
+              });
+            }
+          },
+          onError: (Object error) {
+            if (!mounted) return;
+            setState(() {
+              _loading = false;
+              _loadError = serviceError(error, 'Could not load messages.');
+            });
+          },
+        );
+  }
+
+  Future<void> _retryMessages() async {
+    await _subscription?.cancel();
+    if (!mounted) return;
+    _subscription = null;
+    _subscribe();
+  }
+
+  void _queueReadReceipts() {
+    if (_readScheduled ||
+        _reading ||
+        _receiptError != null ||
+        !_messages.any(
+          (message) =>
+              message.senderId != widget.store.uid &&
+              !message.isRead &&
+              !_submittedReads.contains(message.id),
+        )) {
+      return;
+    }
+    _readScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _readScheduled = false;
+      if (mounted &&
+          ModalRoute.isCurrentOf(context) != false &&
+          TickerMode.valuesOf(context).enabled) {
+        unawaited(_markRead());
+      }
+    });
+  }
+
+  Future<void> _markRead() async {
+    final ids = [
+      for (final message in _messages)
+        if (message.senderId != widget.store.uid &&
+            !message.isRead &&
+            !_submittedReads.contains(message.id))
+          message.id,
+    ];
+    if (ids.isEmpty || _reading) return;
+    _reading = true;
+    _submittedReads.addAll(ids);
+    try {
+      await widget.store.markRead(widget.contact, ids);
+    } catch (error) {
+      _submittedReads.removeAll(ids);
+      _receiptError = serviceError(error, 'Could not update read receipts.');
+    } finally {
+      if (mounted) setState(() => _reading = false);
+    }
+  }
 
   @override
   void dispose() {
+    widget.store.removeListener(_subscribe);
+    unawaited(_subscription?.cancel());
     _input.dispose();
     _scroll.dispose();
     _focus.dispose();
@@ -37,13 +151,28 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  void _send() {
-    if (_input.text.trim().isEmpty) return;
+  Future<void> _send() async {
+    final draft = _input.text;
+    if (_sending || draft.trim().isEmpty) return;
     HapticFeedback.lightImpact();
-    widget.store.send(widget.contact, _input.text);
-    _input.clear();
-    _scrollToBottom();
-    _focus.requestFocus();
+    setState(() {
+      _sending = true;
+      _sendError = null;
+    });
+    try {
+      await widget.store.send(widget.contact, draft);
+      if (!mounted) return;
+      if (_input.text == draft) _input.clear();
+      _scrollToBottom();
+      _focus.requestFocus();
+    } catch (error) {
+      _sendError = serviceError(
+        error,
+        'Could not send your message. Try again.',
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   void _scrollToBottom() {
@@ -85,13 +214,13 @@ class _ChatScreenState extends State<ChatScreen> {
                 color: Colors.red,
               ),
               title: const Text(
-                'Delete message',
+                'Delete for me',
                 style: TextStyle(color: Colors.red),
               ),
               onTap: () {
                 Navigator.pop(context);
                 HapticFeedback.lightImpact();
-                widget.store.deleteMessage(widget.contact, message.id);
+                widget.store.hideMessage(widget.contact, message);
               },
             ),
           ],
@@ -101,13 +230,13 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _clear() async {
+    final latest = _messages.lastOrNull;
+    if (latest == null) return;
     final clear = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Clear conversation?'),
-        content: const Text(
-          'This removes the messages in this demo conversation.',
-        ),
+        content: const Text('This hides the current messages on this device.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -120,7 +249,9 @@ class _ChatScreenState extends State<ChatScreen> {
         ],
       ),
     );
-    if (clear == true) widget.store.clearChat(widget.contact);
+    if (clear == true && mounted) {
+      widget.store.clearChat(widget.contact, latest.time);
+    }
   }
 
   void _info() => showModalBottomSheet<void>(
@@ -136,7 +267,6 @@ class _ChatScreenState extends State<ChatScreen> {
               name: widget.contact.name,
               color: widget.contact.color,
               radius: 42,
-              online: widget.contact.online,
             ),
             const SizedBox(height: 16),
             Text(
@@ -147,12 +277,6 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             const SizedBox(height: 8),
             Text(widget.contact.bio, textAlign: TextAlign.center),
-            const SizedBox(height: 24),
-            const Text(
-              'Sample contact • All messages stay in this session.',
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
           ],
         ),
       ),
@@ -165,7 +289,14 @@ class _ChatScreenState extends State<ChatScreen> {
     builder: (context, _) {
       final c = widget.contact;
       final colors = Theme.of(context).colorScheme;
-      var messages = c.messages.reversed.toList();
+      final store = widget.store;
+      if (ModalRoute.isCurrentOf(context) != false &&
+          TickerMode.valuesOf(context).enabled) {
+        _queueReadReceipts();
+      }
+      var messages = _messages.reversed
+          .where((message) => store.isVisible(c.id, message.id, message.time))
+          .toList();
       if (_searchQuery.trim().isNotEmpty) {
         messages = messages
             .where(
@@ -173,7 +304,6 @@ class _ChatScreenState extends State<ChatScreen> {
             )
             .toList();
       }
-      final typing = widget.store.isTyping(c);
       return Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: !widget.isEmbedded,
@@ -204,12 +334,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   borderRadius: BorderRadius.circular(16),
                   child: Row(
                     children: [
-                      PersonAvatar(
-                        name: c.name,
-                        color: c.color,
-                        online: c.online,
-                        radius: 20,
-                      ),
+                      PersonAvatar(name: c.name, color: c.color, radius: 20),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -223,17 +348,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                 fontSize: 16,
                               ),
                             ),
-                            Text(
-                              typing
-                                  ? 'Typing a demo reply…'
-                                  : c.online
-                                  ? 'Online in demo'
-                                  : 'Sample contact',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: colors.primary,
+                            if (c.bio.isNotEmpty)
+                              Text(
+                                c.bio,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: colors.primary,
+                                ),
                               ),
-                            ),
                           ],
                         ),
                       ),
@@ -259,12 +383,15 @@ class _ChatScreenState extends State<ChatScreen> {
                 PopupMenuItem(
                   value: 'favorite',
                   child: Text(
-                    c.favorite ? 'Remove favorite' : 'Add to favorites',
+                    store.isFavorite(c)
+                        ? 'Remove favorite'
+                        : 'Add to favorites',
                   ),
                 ),
-                const PopupMenuItem(
+                PopupMenuItem(
+                  enabled: messages.isNotEmpty,
                   value: 'clear',
-                  child: Text('Clear conversation'),
+                  child: const Text('Clear for me'),
                 ),
               ],
             ),
@@ -275,35 +402,43 @@ class _ChatScreenState extends State<ChatScreen> {
             constraints: const BoxConstraints(maxWidth: 800),
             child: Column(
               children: [
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer.withValues(alpha: .35),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    'Verified session · ${widget.store.simulateReplies ? 'Replies are simulated' : 'Auto replies are off'}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: colors.onSurfaceVariant,
+                if (_receiptError case final error?)
+                  ListTile(
+                    dense: true,
+                    title: Text(error),
+                    trailing: TextButton(
+                      onPressed: () => setState(() => _receiptError = null),
+                      child: const Text('Retry'),
                     ),
                   ),
-                ),
                 Expanded(
-                  child: messages.isEmpty
+                  child: _loadError != null
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              EmptyState(
+                                title: 'Could not load messages',
+                                message: _loadError!,
+                              ),
+                              TextButton(
+                                onPressed: _retryMessages,
+                                child: const Text('Try again'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : _loading ||
+                            (store.chatsLoading && c.conversation == null)
+                      ? const Center(child: CircularProgressIndicator())
+                      : messages.isEmpty
                       ? EmptyState(
                           title: _searchQuery.isNotEmpty
                               ? 'No matching messages'
                               : 'Start a little conversation',
                           message: _searchQuery.isNotEmpty
                               ? 'Try searching for something else.'
-                              : 'Say hello. Messages only live in this session.',
+                              : 'Send a message to say hello.',
                         )
                       : ListView.builder(
                           controller: _scroll,
@@ -312,26 +447,22 @@ class _ChatScreenState extends State<ChatScreen> {
                           itemCount: messages.length,
                           itemBuilder: (context, index) {
                             final message = messages[index];
+                            final mine = message.senderId == store.uid;
                             return Reveal(
                               key: ValueKey(message.id),
                               child: GestureDetector(
-                                onLongPress: () =>
-                                    _showMessageOptions(message),
+                                onLongPress: () => _showMessageOptions(message),
                                 child: Align(
-                                  alignment: message.mine
+                                  alignment: mine
                                       ? Alignment.centerRight
                                       : Alignment.centerLeft,
                                   child: Container(
                                     constraints: BoxConstraints(
                                       maxWidth:
-                                          MediaQuery.sizeOf(
-                                            context,
-                                          ).width < 500
-                                              ? MediaQuery.sizeOf(
-                                                    context,
-                                                  ).width *
-                                                  .78
-                                              : 500,
+                                          MediaQuery.sizeOf(context).width < 500
+                                          ? MediaQuery.sizeOf(context).width *
+                                                .78
+                                          : 500,
                                     ),
                                     margin: const EdgeInsets.only(bottom: 12),
                                     padding: const EdgeInsets.fromLTRB(
@@ -341,7 +472,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                       9,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: message.mine
+                                      color: mine
                                           ? colors.primary
                                           : colors.surfaceContainerHighest
                                                 .withValues(alpha: .6),
@@ -349,10 +480,10 @@ class _ChatScreenState extends State<ChatScreen> {
                                         topLeft: const Radius.circular(20),
                                         topRight: const Radius.circular(20),
                                         bottomLeft: Radius.circular(
-                                          message.mine ? 20 : 5,
+                                          mine ? 20 : 5,
                                         ),
                                         bottomRight: Radius.circular(
-                                          message.mine ? 5 : 20,
+                                          mine ? 5 : 20,
                                         ),
                                       ),
                                     ),
@@ -366,7 +497,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                           style: TextStyle(
                                             fontSize: 15,
                                             height: 1.45,
-                                            color: message.mine
+                                            color: mine
                                                 ? colors.onPrimary
                                                 : colors.onSurface,
                                           ),
@@ -380,17 +511,22 @@ class _ChatScreenState extends State<ChatScreen> {
                                               style: TextStyle(
                                                 fontSize: 9,
                                                 color:
-                                                    (message.mine
+                                                    (mine
                                                             ? colors.onPrimary
                                                             : colors
-                                                                .onSurfaceVariant)
+                                                                  .onSurfaceVariant)
                                                         .withValues(alpha: .7),
                                               ),
                                             ),
-                                            if (message.mine) ...[
+                                            if (mine) ...[
                                               const SizedBox(width: 5),
                                               Icon(
-                                                Icons.check_rounded,
+                                                message.isRead
+                                                    ? Icons.done_all_rounded
+                                                    : Icons.check_rounded,
+                                                semanticLabel: message.isRead
+                                                    ? 'Read'
+                                                    : 'Sent',
                                                 size: 12,
                                                 color: colors.onPrimary
                                                     .withValues(alpha: .7),
@@ -407,33 +543,14 @@ class _ChatScreenState extends State<ChatScreen> {
                           },
                         ),
                 ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 200),
-                  child: typing
-                      ? Padding(
-                          padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.more_horiz_rounded,
-                                  color: colors.primary,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '${c.name.split(' ').first} is typing…',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      : const SizedBox(width: double.infinity),
-                ),
+                if (_sendError case final error?)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(error, style: TextStyle(color: colors.error)),
+                    ),
+                  ),
                 SafeArea(
                   top: false,
                   child: Padding(
@@ -449,10 +566,12 @@ class _ChatScreenState extends State<ChatScreen> {
                             textCapitalization: TextCapitalization.sentences,
                             minLines: 1,
                             maxLines: 4,
+                            maxLength: maxMessageLength,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) => _send(),
                             decoration: const InputDecoration(
                               hintText: 'Write a message…',
+                              counterText: '',
                             ),
                           ),
                         ),
@@ -462,14 +581,24 @@ class _ChatScreenState extends State<ChatScreen> {
                           builder: (context, value, _) => IconButton.filled(
                             key: const Key('send-message'),
                             tooltip: 'Send message',
-                            onPressed: value.text.trim().isEmpty ? null : _send,
+                            onPressed: _sending || value.text.trim().isEmpty
+                                ? null
+                                : _send,
                             style: IconButton.styleFrom(
                               minimumSize: const Size(52, 54),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(18),
                               ),
                             ),
-                            icon: const Icon(Icons.arrow_upward_rounded),
+                            icon: _sending
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.arrow_upward_rounded),
                           ),
                         ),
                       ],

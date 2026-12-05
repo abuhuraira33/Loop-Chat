@@ -1,0 +1,70 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'theme.dart';
+
+class LoopPreferences extends ChangeNotifier {
+  LoopPreferences(this._prefs);
+
+  final SharedPreferences _prefs;
+
+  ThemeMode get themeMode => ThemeMode.values.firstWhere(
+    (mode) => mode.index == _prefs.getInt('theme_mode'),
+    orElse: () => ThemeMode.system,
+  );
+
+  AppThemeColor get accentColor => AppThemeColor.values.firstWhere(
+    (accent) => accent.index == _prefs.getInt('accent_color'),
+    orElse: () => AppThemeColor.teal,
+  );
+
+  void setDarkMode(bool value) {
+    unawaited(
+      _prefs.setInt(
+        'theme_mode',
+        (value ? ThemeMode.dark : ThemeMode.light).index,
+      ),
+    );
+    notifyListeners();
+  }
+
+  void setAccentColor(AppThemeColor color) {
+    unawaited(_prefs.setInt('accent_color', color.index));
+    notifyListeners();
+  }
+
+  bool isFavorite(String uid, String peer) =>
+      _ids('favorites:$uid').contains(peer);
+
+  void toggleFavorite(String uid, String peer) {
+    final key = 'favorites:$uid';
+    final ids = _ids(key);
+    if (!ids.remove(peer)) ids.add(peer);
+    unawaited(_prefs.setStringList(key, ids.toList()));
+  }
+
+  bool isAfterClear(String uid, String peer, DateTime time) {
+    final cleared = _prefs.getInt('cleared:$uid:$peer');
+    return cleared == null || time.microsecondsSinceEpoch > cleared;
+  }
+
+  bool isVisible(String uid, String peer, String messageId, DateTime time) =>
+      isAfterClear(uid, peer, time) &&
+      !_ids('hidden:$uid:$peer').contains(messageId);
+
+  void hideMessage(String uid, String peer, String messageId) {
+    final key = 'hidden:$uid:$peer';
+    unawaited(_prefs.setStringList(key, (_ids(key)..add(messageId)).toList()));
+  }
+
+  void clearChat(String uid, String peer, DateTime through) {
+    unawaited(
+      _prefs.setInt('cleared:$uid:$peer', through.microsecondsSinceEpoch),
+    );
+    unawaited(_prefs.remove('hidden:$uid:$peer'));
+  }
+
+  Set<String> _ids(String key) => _prefs.getStringList(key)?.toSet() ?? {};
+}

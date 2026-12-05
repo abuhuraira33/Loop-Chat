@@ -1,19 +1,20 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:loop_chat/app.dart';
-import 'package:loop_chat/demo_store.dart';
-import 'package:loop_chat/screens/auth_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support.dart';
 
 Future<void> openApp(
   WidgetTester tester, {
   Size size = const Size(390, 844),
+  TestBackend? backend,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(const LoopChatApp());
+  await tester.pumpWidget(await testApp(backend: backend));
   await tester.pumpAndSettle();
   await tester.ensureVisible(find.text('Open Loop Chat'));
   await tester.tap(find.text('Open Loop Chat'));
@@ -21,57 +22,89 @@ Future<void> openApp(
 }
 
 void main() {
-  setUp(() {
-    SharedPreferences.setMockInitialValues({'is_logged_in': true});
-  });
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('phone auth validation errors and login', (tester) async {
-    final store = DemoStore();
-    addTearDown(store.dispose);
-    await tester.pumpWidget(
-      MaterialApp(home: AuthScreen(store: store)),
+  testWidgets(
+    'compact sign-in validates number, rejects bad code and follows auth session',
+    (tester) async {
+      final auth = TestAuth(null);
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(await testApp(auth: auth));
+      await tester.pumpAndSettle();
+      final send = find.byKey(const Key('generate-otp'));
+      final phone = find.byKey(const Key('phone-input'));
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(find.text('Please enter your phone number.'), findsOneWidget);
+      await tester.enterText(phone, '12345');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a valid mobile number.'), findsOneWidget);
+      await tester.enterText(phone, '03001234567');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(auth.requestedNumber, '+923001234567');
+      expect(auth.requests, 1);
+      expect(find.text('Verify phone number'), findsOneWidget);
+      final resend = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, 'Resend code in 30s'),
+      );
+      expect(resend.onPressed, isNull);
+
+      final verify = find.byKey(const Key('verify-otp'));
+      final input = find.byKey(const Key('otp-input'));
+      await tester.tap(verify);
+      await tester.pumpAndSettle();
+      expect(find.text('Please enter the OTP code.'), findsOneWidget);
+      await tester.enterText(input, '1234');
+      await tester.tap(verify);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter the six-digit code.'), findsOneWidget);
+      await tester.enterText(input, '123456');
+      await tester.tap(verify);
+      await tester.pumpAndSettle();
+      expect(find.text('That code is incorrect. Try again.'), findsOneWidget);
+      expect(auth.session, isNull);
+      await tester.enterText(input, '654321');
+      await tester.tap(verify);
+      await tester.pumpAndSettle();
+      expect(find.text('Open Loop Chat'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('shows SMS failure and handles automatic verification', (
+    tester,
+  ) async {
+    final auth = TestAuth(null)
+      ..sendError = FirebaseAuthException(code: 'quota-exceeded');
+    await tester.pumpWidget(await testApp(auth: auth));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('phone-input')),
+      '+923001234567',
     );
-    await tester.pumpAndSettle();
-
-    // Tap generate OTP with empty field -> error
-    await tester.tap(find.byKey(const Key('generate-otp')));
-    await tester.pumpAndSettle();
-    expect(find.text('Please enter your phone number.'), findsOneWidget);
-
-    // Enter wrong digit count -> error
-    await tester.enterText(find.byKey(const Key('phone-input')), '12345');
     await tester.tap(find.byKey(const Key('generate-otp')));
     await tester.pumpAndSettle();
     expect(
-      find.text('Must be exactly 11 digits for Pakistan.'),
+      find.text('SMS quota was reached. Try again later.'),
       findsOneWidget,
     );
-
-    // Enter valid 11 digit Pakistan phone number
-    await tester.enterText(find.byKey(const Key('phone-input')), '03001234567');
+    auth.sendError = null;
+    auth.autoVerify = true;
     await tester.tap(find.byKey(const Key('generate-otp')));
     await tester.pumpAndSettle();
-
-    // Step 2 OTP verification screen
-    expect(find.text('Verify phone number'), findsOneWidget);
-
-    // Tap verify OTP with empty OTP -> error
-    await tester.tap(find.byKey(const Key('verify-otp')));
-    await tester.pumpAndSettle();
-    expect(find.text('Please enter the OTP code.'), findsOneWidget);
-
-    // Enter OTP and verify
-    await tester.enterText(find.byKey(const Key('otp-input')), '123456');
-    await tester.tap(find.byKey(const Key('verify-otp')));
-    await tester.pumpAndSettle();
-
-    expect(store.isLoggedIn, isTrue);
-    expect(store.phoneNumber, '03001234567');
-    expect(store.countryCode, '+92');
+    expect(find.text('Open Loop Chat'), findsOneWidget);
   });
 
-  testWidgets('welcome, search, empty search, send and back', (tester) async {
-    await openApp(tester);
+  testWidgets('search, send error with retained draft, live reply and back', (
+    tester,
+  ) async {
+    final backend = TestBackend();
+    await openApp(tester, backend: backend);
     await tester.enterText(find.byKey(const Key('search')), 'no such contact');
     await tester.pumpAndSettle();
     expect(find.text('No matches'), findsOneWidget);
@@ -79,24 +112,35 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Abdul Ahad'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('message-input')),
-      'Hello from Loop',
-    );
+    final input = find.byKey(const Key('message-input'));
+    final send = find.byKey(const Key('send-message'));
+    await tester.enterText(input, 'Hello from Loop');
     await tester.pump();
-    await tester.tap(find.byKey(const Key('send-message')));
+    backend.failSend = true;
+    await tester.tap(send);
     await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, 'Hello from Loop');
+    expect(
+      find.text(
+        'Could not connect. Check your internet connection and try again.',
+      ),
+      findsOneWidget,
+    );
+    backend.failSend = false;
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
     expect(find.text('Hello from Loop'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 2));
+    await backend.send(friend.uid, owner.uid, 'Live reply');
     await tester.pumpAndSettle();
-    expect(find.text('Got it! Let’s keep in touch.'), findsOneWidget);
+    expect(find.text('Live reply'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Loop Chat'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('profile editing, theme toggle and people navigation', (
+  testWidgets('profile editing, theme, exact number discovery and sign out', (
     tester,
   ) async {
     await openApp(tester);
@@ -110,16 +154,31 @@ void main() {
     expect(find.text('Loop User'), findsOneWidget);
     await tester.tap(find.text('Dark appearance'));
     await tester.pumpAndSettle();
-    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    expect(app.themeMode, ThemeMode.dark);
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+      ThemeMode.dark,
+    );
+
     await tester.tap(find.text('People'));
     await tester.pumpAndSettle();
-    expect(find.text('Your people'), findsOneWidget);
-    await tester.enterText(find.byKey(const Key('search')), 'Zain');
+    final search = find.byKey(const Key('search'));
+    final lookup = find.byKey(const Key('find-by-phone'));
+    await tester.enterText(search, owner.phoneNumber);
+    await tester.tap(lookup);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Zain Malik'));
+    expect(find.text('This is your own number.'), findsOneWidget);
+    await tester.enterText(search, otherNumber);
+    await tester.tap(lookup);
     await tester.pumpAndSettle();
     expect(find.text('Start a little conversation'), findsOneWidget);
+    expect(find.text('Zain Malik'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('You'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('phone-input')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -130,7 +189,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('compact phone has no overflow', (tester) async {
+  testWidgets('compact phone conversation has no overflow', (tester) async {
     await openApp(tester, size: const Size(320, 640));
     await tester.tap(find.text('Abdul Ahad'));
     await tester.pumpAndSettle();

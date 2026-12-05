@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+const host = process.env.FIRESTORE_EMULATOR_HOST;
+if (!host) throw new Error('Run these tests with the Firebase Firestore emulator.');
+const project = 'demo-loop-chat';
+const database = `projects/${project}/databases/(default)/documents`;
+const base = `http://${host}/v1/${database}`;
+
+const alice = { uid: 'A_alice', phone: '+923001234567' };
+const bob = { uid: 'z_bob', phone: '+923001234568' };
+const eve = { uid: 'eve', phone: '+923001234569' };
+const firstChat = 'chats/A_alice~z_bob';
+
+function credentials(user) {
+  if (!user) return {};
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const iat = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: 'none', typ: 'JWT' });
+  const payload = encode({
+    aud: project, iss: `https://securetoken.google.com/${project}`, iat, exp: iat + 3600,
+    sub: user.uid, user_id: user.uid, phone_number: user.phone,
+    firebase: { sign_in_provider: 'phone', identities: { phone: [user.phone] } },
+  });
+  return { authorization: `Bearer ${header}.${payload}.` };
+}
+
+async function request(user, path, { method = 'GET', body } = {}) {
+  return fetch(`${base}${path}`, {
+    method,
+    headers: { ...credentials(user), 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+async function status(response, expected) {
+  const data = await response.json();
+  assert.equal(response.status, expected, data.error?.message);
+  return data;
+}
+
+function write(path, values, { timestamps = [], merge = false } = {}) {
+  const fields = Object.fromEntries(Object.entries(values).map(([key, value]) => [
+    key, Array.isArray(value)
+      ? { arrayValue: { values: value.map((part) => ({ stringValue: part })) } }
+      : typeof value === 'boolean' ? { booleanValue: value } : { stringValue: value },
+  ]));
+  return {
+    update: { name: `${database}/${path}`, fields },
+    ...(merge ? { updateMask: { fieldPaths: Object.keys(values) } } : {}),
+    updateTransforms: timestamps.map((fieldPath) => ({ fieldPath, setToServerValue: 'REQUEST_TIME' })),
+  };
+}
+
+const commit = (user, ...writes) => request(user, ':commit', { method: 'POST', body: { writes } });
+
+function register(user) {
+  return commit(user,
+    write(`profiles/${user.uid}`, { displayName: user.uid, bio: '', photoUrl: '' }),
+    write(`users/${user.uid}`, { uid: user.uid, phoneNumber: user.phone }, { timestamps: ['createdAt', 'lastSeen'] }),
+    write(`phoneDirectory/${user.phone}`, { uid: user.uid, displayName: user.uid }),
+  );
+}
+
+function send(user, peer, chat, id, { create = false, sender = user.uid, text = id } = {}) {
+  return commit(user,
+    write(`${chat}/messages/${id}`, {
+      senderId: sender, receiverId: peer.uid, text, messageType: 'text', isRead: false,
+    }, { timestamps: ['createdAt'] }),
+    write(chat, {
+      ...(create ? { participants: [user.uid, peer.uid].sort() } : {}),
+      lastMessage: text, lastMessageId: id, lastSenderId: sender, lastMessageRead: false,
+    }, { timestamps: create ? ['createdAt', 'updatedAt', 'lastMessageTime'] : ['updatedAt', 'lastMessageTime'], merge: !create }),
+  );
+}
+
+function query(user, uid) {
+  return request(user, ':runQuery', {
+    method: 'POST',
+    body: { structuredQuery: {
+      from: [{ collectionId: 'chats' }],
+      where: { fieldFilter: { field: { fieldPath: 'participants' }, op: 'ARRAY_CONTAINS', value: { stringValue: uid } } },
+    } },
+  });
+}
+
+test('registered accounts can trade messages while outsiders and invalid writes are denied', async () => {
+  for (const user of [alice, bob, eve]) await status(await register(user), 200);
+
+  const entry = await status(await request(alice, `/phoneDirectory/${bob.phone}`), 200);
+  assert.deepEqual(Object.keys(entry.fields).sort(), ['displayName', 'uid']);
+  await status(await request(null, `/phoneDirectory/${bob.phone}`), 403);
+  await status(await request(alice, '/phoneDirectory'), 403);
+  await status(await request(alice, `/users/${bob.uid}`), 403);
+  await status(await request(alice, `/profiles/${bob.uid}`), 403);
+  await status(await commit(alice, write(`profiles/${bob.uid}`, { bio: 'changed' }, { merge: true })), 403);
+  await status(await commit(alice, write(`phoneDirectory/${bob.phone}`, { uid: alice.uid, displayName: alice.uid })), 403);
+
+  await status(await request(alice, `/${firstChat}`), 404);
+  await status(await request(eve, `/${firstChat}`), 403);
+  await status(await send(alice, { uid: 'missing' }, 'chats/A_alice~missing', 'missing', { create: true }), 403);
+  await status(await send(alice, bob, 'chats/z_bob~A_alice', 'wrong-id', { create: true }), 403);
+  await status(await send(eve, bob, firstChat, 'spoofed', { create: true, sender: alice.uid }), 403);
+  await status(await send(alice, bob, firstChat, 'blank', { create: true, text: '  \n  ' }), 403);
+  await status(await send(alice, bob, firstChat, 'hello', { create: true }), 200);
+
+  await status(await request(alice, `/profiles/${bob.uid}`), 200);
+  await status(await request(eve, `/profiles/${bob.uid}`), 403);
+  const listed = await status(await query(bob, bob.uid), 200);
+  assert.ok(listed.some(({ document }) => document?.name.endsWith(firstChat)));
+  await status(await query(eve, bob.uid), 403);
+  await status(await request(eve, `/${firstChat}/messages`), 403);
+  await status(await request(bob, `/${firstChat}/messages`), 200);
+  await status(await send(bob, alice, firstChat, 'reply'), 200);
+  const reply = await status(await request(alice, `/${firstChat}/messages/reply`), 200);
+  assert.equal(reply.fields.senderId.stringValue, bob.uid);
+  assert.equal(reply.fields.receiverId.stringValue, alice.uid);
+
+  const receipt = write(`${firstChat}/messages/reply`, { isRead: true }, { merge: true });
+  await status(await commit(bob, receipt), 403);
+  await status(await commit(alice, receipt,
+    write(firstChat, { lastMessageRead: true }, { merge: true }),
+  ), 200);
+  const summary = await status(await request(bob, `/${firstChat}`), 200);
+  assert.equal(summary.fields.lastMessageRead.booleanValue, true);
+  await status(await commit(alice, write(firstChat, { participants: [alice.uid, eve.uid] }, { merge: true })), 403);
+  await status(await commit(alice, write(`${firstChat}/messages/reply`, { text: 'edited' }, { merge: true })), 403);
+});

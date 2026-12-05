@@ -1,0 +1,170 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function owns(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function validUid(uid) {
+      return uid is string && uid.matches('^[A-Za-z0-9_-]{1,128}$');
+    }
+
+    function validPhone(number) {
+      return number is string && number.matches('^[+][1-9][0-9]{6,14}$');
+    }
+
+    function chatPath(chatId) {
+      return /databases/$(database)/documents/chats/$(chatId);
+    }
+
+    function messagePath(chatId, messageId) {
+      return /databases/$(database)/documents/chats/$(chatId)/messages/$(messageId);
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/profiles/$(uid);
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function directId(first, second) {
+      return first < second ? first + '~' + second : second + '~' + first;
+    }
+
+    function member(chat) {
+      return signedIn() && request.auth.uid in chat.participants;
+    }
+
+    function validProfile(data) {
+      return data.keys().hasAll(['displayName', 'bio', 'photoUrl'])
+        && data.keys().hasOnly(['displayName', 'bio', 'photoUrl'])
+        && data.displayName is string && data.displayName.size() > 0
+        && data.displayName.size() <= 32
+        && data.bio is string && data.bio.size() <= 100
+        && data.photoUrl is string && data.photoUrl.size() <= 512;
+    }
+
+    match /users/{uid} {
+      function validUser(data) {
+        return data.keys().hasAll(['uid', 'phoneNumber', 'createdAt', 'lastSeen'])
+          && data.keys().hasOnly(['uid', 'phoneNumber', 'createdAt', 'lastSeen'])
+          && data.uid == uid && validPhone(data.phoneNumber)
+          && data.phoneNumber == request.auth.token.phone_number
+          && data.createdAt is timestamp && data.lastSeen == request.time;
+      }
+
+      allow get: if owns(uid);
+      allow create: if owns(uid) && validUser(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if owns(uid) && validUser(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen']);
+    }
+
+    match /profiles/{uid} {
+      allow get: if signedIn() && (owns(uid)
+        || exists(chatPath(directId(uid, request.auth.uid))));
+      allow create, update: if owns(uid) && validProfile(request.resource.data);
+    }
+
+    match /phoneDirectory/{phone} {
+      function validEntry(data) {
+        return signedIn() && validPhone(phone) && phone == request.auth.token.phone_number
+          && data.keys().hasAll(['uid', 'displayName'])
+          && data.keys().hasOnly(['uid', 'displayName'])
+          && data.uid == request.auth.uid
+          && getAfter(userPath(data.uid)).data.phoneNumber == phone
+          && getAfter(profilePath(data.uid)).data.displayName == data.displayName;
+      }
+
+      allow get: if signedIn() && validPhone(phone) && validPhone(request.auth.token.phone_number)
+        && exists(userPath(request.auth.uid));
+      allow create: if validEntry(request.resource.data);
+      allow update: if validEntry(request.resource.data) && resource.data.uid == request.auth.uid;
+    }
+
+    match /chats/{chatId} {
+      function validPair(participants) {
+        return participants is list && participants.size() == 2
+          && validUid(participants[0]) && validUid(participants[1])
+          && participants[0] < participants[1]
+          && chatId == participants[0] + '~' + participants[1];
+      }
+
+      function matchesNewMessage(data) {
+        let path = messagePath(chatId, data.lastMessageId);
+        let message = getAfter(path).data;
+        return !exists(path)
+          && data.lastSenderId == request.auth.uid
+          && data.updatedAt == request.time && data.lastMessageTime == request.time
+          && data.lastMessageRead == false
+          && message.senderId == data.lastSenderId
+          && message.text == data.lastMessage && message.createdAt == request.time
+          && message.isRead == false;
+      }
+
+      function validNewChat(data) {
+        return data.keys().hasAll([
+          'participants', 'createdAt', 'updatedAt', 'lastMessageId',
+          'lastMessage', 'lastMessageTime', 'lastSenderId', 'lastMessageRead'
+        ]) && data.keys().hasOnly([
+          'participants', 'createdAt', 'updatedAt', 'lastMessageId',
+          'lastMessage', 'lastMessageTime', 'lastSenderId', 'lastMessageRead'
+        ])
+          && validPair(data.participants) && data.createdAt == request.time
+          && exists(profilePath(data.participants[0])) && exists(profilePath(data.participants[1]))
+          && exists(userPath(data.participants[0])) && exists(userPath(data.participants[1]));
+      }
+
+      function updatesLatest() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'updatedAt', 'lastMessageId', 'lastMessage', 'lastMessageTime',
+          'lastSenderId', 'lastMessageRead'
+        ]) && matchesNewMessage(request.resource.data);
+      }
+
+      function readsLatest() {
+        let last = getAfter(messagePath(chatId, resource.data.lastMessageId)).data;
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageRead'])
+          && request.resource.data.lastMessageRead == true
+          && last.receiverId == request.auth.uid && last.isRead == true;
+      }
+
+      allow list: if member(resource.data);
+      // A participant can check whether the canonical document exists before the first send.
+      allow get: if signedIn() && ((resource == null
+          && chatId.split('~').size() == 2 && request.auth.uid in chatId.split('~'))
+        || member(resource.data));
+      allow create: if member(request.resource.data)
+        && validNewChat(request.resource.data) && matchesNewMessage(request.resource.data);
+      allow update: if member(resource.data) && (updatesLatest() || readsLatest());
+
+      match /messages/{messageId} {
+        function validMessage(data) {
+          let chat = getAfter(chatPath(chatId)).data;
+          return data.keys().hasAll(['senderId', 'receiverId', 'text', 'messageType', 'createdAt', 'isRead'])
+            && data.keys().hasOnly(['senderId', 'receiverId', 'text', 'messageType', 'createdAt', 'isRead'])
+            && member(chat) && data.senderId == request.auth.uid && data.senderId != data.receiverId
+            && data.receiverId in chat.participants
+            && data.text is string && data.text.size() > 0 && data.text.size() <= 4000
+            && data.text.matches('(?s).*[^\\s].*')
+            && data.messageType == 'text' && data.createdAt == request.time && data.isRead == false
+            && chat.lastMessageId == messageId && chat.lastSenderId == data.senderId
+            && chat.lastMessage == data.text && chat.lastMessageTime == request.time;
+        }
+
+        allow read: if member(get(chatPath(chatId)).data);
+        allow create: if signedIn() && validMessage(request.resource.data);
+        allow update: if member(get(chatPath(chatId)).data)
+          && resource.data.receiverId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+          && request.resource.data.isRead == true;
+      }
+    }
+  }
+}

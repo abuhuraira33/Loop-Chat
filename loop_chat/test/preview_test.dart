@@ -5,12 +5,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:loop_chat/app.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support.dart';
 
 void main() {
   setUp(() {
-    SharedPreferences.setMockInitialValues({'is_logged_in': true});
+    SharedPreferences.setMockInitialValues({});
   });
 
   testWidgets('capture mobile and desktop previews', (tester) async {
@@ -21,9 +22,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final key = GlobalKey();
-    await tester.pumpWidget(
-      RepaintBoundary(key: key, child: const LoopChatApp()),
-    );
+    await tester.pumpWidget(RepaintBoundary(key: key, child: await testApp()));
     await tester.pumpAndSettle();
     Future<void> capture(String name) async {
       final boundary =

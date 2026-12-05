@@ -1,0 +1,67 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:loop_chat/chat_models.dart';
+import 'package:loop_chat/preferences.dart';
+import 'package:loop_chat/services/phone_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  test('normalizes national or international Pakistani mobile formats', () {
+    for (final number in [
+      '03001234567',
+      '3001234567',
+      '+923001234567',
+      '0300 123-4567',
+    ]) {
+      expect(normalizePhone(number), '+923001234567');
+    }
+    for (final number in [
+      '+9203001234567',
+      '2201234567',
+      '12345',
+      '+00',
+      '03001abc4567',
+    ]) {
+      expect(normalizePhone(number), isNull);
+    }
+    expect(
+      normalizePhone('415 555 1234', country: countries[1]),
+      '+14155551234',
+    );
+    expect(normalizePhone('+447911123456'), '+447911123456');
+  });
+
+  test('direct messages use the same conversation ID on both devices', () {
+    expect(directChatId('z', 'A'), 'A~z');
+    expect(directChatId('A', 'z'), 'A~z');
+    expect(() => directChatId('z', 'z'), throwsArgumentError);
+  });
+
+  test(
+    'favorites and clear/delete preferences are local and account scoped',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = LoopPreferences(
+        await SharedPreferences.getInstance(),
+      );
+      addTearDown(preferences.dispose);
+      final time = DateTime.utc(2026);
+      preferences.toggleFavorite('a', 'b');
+      preferences.hideMessage('a', 'b', 'first');
+      expect(preferences.isFavorite('a', 'b'), isTrue);
+      expect(preferences.isFavorite('other', 'b'), isFalse);
+      expect(preferences.isVisible('a', 'b', 'first', time), isFalse);
+      expect(preferences.isVisible('other', 'b', 'first', time), isTrue);
+      preferences.clearChat('a', 'b', time);
+      expect(preferences.isVisible('a', 'b', 'second', time), isFalse);
+      expect(
+        preferences.isVisible(
+          'a',
+          'b',
+          'third',
+          time.add(const Duration(seconds: 1)),
+        ),
+        isTrue,
+      );
+    },
+  );
+}

@@ -1,158 +1,57 @@
 # Loop Chat
 
-A modern, responsive, offline-first Flutter chat application built with Material 3. Features WhatsApp-style phone authentication onboarding, local data persistence, a responsive two-pane desktop/tablet layout, rich chat interactions, and customizable theme accent palettes.
+Loop Chat is a Flutter app for real-time one-to-one messaging on Android. Sign in with a phone number, find another registered user by their exact number, and start a conversation. The app keeps the original responsive layout, themes, conversation search, and profile editor.
 
-![Welcome Screen](docs/screenshots/welcome.png)
+## Run on Android
 
----
+Use Flutter 3.47 or later with Dart 3.13 or later, the Android SDK, and a supported JDK. From this directory:
 
-## 🌟 Architecture & Project Overview
-
-**Loop Chat** is architected to operate completely offline without requiring cloud servers, Firebase, or external network backends. State and message history are managed cleanly via a central `ChangeNotifier` store (`DemoStore`) and persisted locally using `SharedPreferences`.
-
-### 📁 Directory Structure
-
-```text
-lib/
-  main.dart                    Application Entry Point
-  app.dart                     Root MaterialApp, Theme Configuration & Session Routing
-  theme.dart                   Material 3 Theme Builder & 5 Accent Color Palettes
-  demo_store.dart              Central State Manager & SharedPreferences Persistence
-  screens/
-    auth_screen.dart           WhatsApp-Style Phone Number & OTP Verification Onboarding
-    welcome_screen.dart        Animated Welcome Landing Screen with Session Details
-    home_screen.dart           Responsive Two-Pane / Single-Pane Chat & People List
-    chat_screen.dart           Conversation UI with In-Chat Search, Copy/Delete & Haptics
-    settings_screen.dart       Profile Editor, Theme Accent Picker & Sign Out
-  widgets/
-    shared.dart                Avatars, Infinity Logo, Relative Time Labels & Page Transitions
+```powershell
+flutter pub get
+flutter run
 ```
 
----
+The Android package is `com.ibad.loopchat`. Firebase is configured for `loop-chat-e9f8e` through FlutterFire's `lib/firebase_options.dart` and `android/app/google-services.json`.
 
-## ⚙️ Key Subsystems & Features
+## Firebase setup
 
-### 📱 1. WhatsApp-Style Phone & OTP Authentication (`AuthScreen`)
-- **Country Selection Picker**: Supports multiple countries (Pakistan 🇵🇰, USA 🇺🇸, UK 🇬🇧, India 🇮🇳, UAE 🇦🇪, Saudi Arabia 🇸🇦, Canada 🇨🇦, Australia 🇦🇺) with flags and dial codes.
-- **Country-Specific Digit Validation**: Enforces exact required digit counts per country:
-  - **Pakistan 🇵🇰 (+92)**: 11 digits
-  - **United States 🇺🇸 / Canada 🇨🇦 (+1)**: 10 digits
-  - **United Kingdom 🇬🇧 (+44)**: 10 digits
-  - **India 🇮🇳 (+91)**: 10 digits
-  - **UAE 🇦🇪 (+971)** / **Saudi Arabia 🇸🇦 (+966)**: 9 digits
-  - **Australia 🇦🇺 (+61)**: 9 digits
-- **Error Feedback**: Displays instant form validation error messages if phone number or OTP fields are left empty or contain incorrect digit lengths.
-- **Two-Step Onboarding**: Phone number entry $\rightarrow$ 6-digit OTP verification code step.
-- **Session Persistence**: Stores login state (`is_logged_in`, `phone_number`, `country_code`) in `SharedPreferences` so users stay logged in across app restarts.
-- **Sign Out Flow**: One-tap **Sign Out** in Settings clears session credentials and returns directly to `AuthScreen`.
+1. In [Firebase Authentication](https://console.firebase.google.com/project/loop-chat-e9f8e/authentication/providers), enable the **Phone** sign-in provider. For testing, add two distinct fictional numbers and six-digit codes under **Phone numbers for testing**. This exercises sign-in without sending an SMS.
+2. In [Cloud Firestore](https://console.firebase.google.com/project/loop-chat-e9f8e/firestore), choose **Create database**, use the default database in Standard edition, and select the location for the project. If the Cloud Firestore API is still disabled, [enable it for this project](https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=loop-chat-e9f8e).
+3. Publish the repository rules from this directory with `firebase deploy --only firestore:rules --project loop-chat-e9f8e`. The Firestore configuration in `firebase.json` points to `firestore.rules`.
+4. From `android`, run `.\gradlew.bat signingReport`. Add the debug signing certificate's **SHA-1** and **SHA-256** in [Project settings → Your apps → Android](https://console.firebase.google.com/project/loop-chat-e9f8e/settings/general). Add the fingerprints for the production signing certificate before distributing a production build. SHA-256 is used for Play Integrity and SHA-1 for reCAPTCHA fallback.
+5. For real SMS, set the SMS region policy in Authentication to allow the destinations you need, including Pakistan if applicable. Real verification SMS requires the Blaze plan and is subject to Firebase SMS quotas. If you run the web app, configure your hosted domain under Authentication → Settings → Authorized domains for the web reCAPTCHA flow.
 
----
+[Firebase Phone Authentication for Flutter](https://firebase.google.com/docs/auth/flutter/phone-auth) · [Android verification and test numbers](https://firebase.google.com/docs/auth/android/phone-auth) · [Firebase Authentication limits](https://firebase.google.com/docs/auth/limits)
 
-### 🖥️ 2. Two-Pane Responsive Layout (`HomeScreen`)
-- **Desktop & Tablet ($\ge 760\text{px}$)**:
-  - Displays a **Master-Detail Split-View** layout.
-  - **Left Pane (380px)**: Shows the `NavigationRail` and searchable conversation list.
-  - **Right Pane**: Displays the active `ChatScreen` embedded inline (or an `EmptyState` prompt if no contact is selected).
-- **Mobile ($< 760\text{px}$)**:
-  - Uses a single-pane layout with a Material 3 bottom `NavigationBar`.
-  - Tapping a contact pushes `ChatScreen` as a full-screen route with smooth custom transitions (`loopRoute`).
+## Verify with two accounts
 
----
+1. Run the debug build on two Android devices or emulator instances. On the first, sign in as account A. On the second, sign in as account B. For a test-number run, use the numbers and codes configured in the Console.
+2. In each account, open Loop Chat, go to **You → Edit profile**, and choose different names.
+3. On A, select **People**, enter B's full number, and choose **Find by phone**. Send a message. On B, the conversation should appear under **Chats** without a refresh.
+4. Open that conversation on B, confirm the message arrived, and reply. Confirm the reply arrives while A's chat is open and the sent message shows a read receipt.
+5. Fully close and reopen both apps. Verify that each session is restored and the conversation and messages are still present. Sign out from **You** and verify that sign-in is required again.
 
-### 💬 3. Rich Chat Experience (`ChatScreen`)
-- **In-Chat Message Search**: Search and filter messages inside any conversation in real time via the AppBar search action.
-- **Long-Press Bubble Context Menu**: Long-pressing any message bubble triggers tactile haptic feedback (`HapticFeedback.lightImpact()`) and presents options to:
-  - **Copy Message**: Copies text to system clipboard (`Clipboard.setData`).
-  - **Delete Message**: Removes the message from state and updates local storage.
-- **Relative Timestamps**: Dynamic timestamp formatting (*"Just now"*, *"5m ago"*, *"14:05"*, *"Yesterday 14:05"*, *"Oct 18"*).
-- **Auto-Scroll**: Smoothly animates the list to the bottom upon sending or receiving messages.
-- **Simulated Replies**: When enabled, sending a message triggers typing indicators and generates an automated sample reply after 1.4 seconds.
+## Data and access
 
----
+| Firestore path | Purpose and access |
+| --- | --- |
+| `users/{uid}` | Private UID, verified phone number, and server timestamps. Only the account owner can read it. |
+| `profiles/{uid}` | Display name, bio, and photo URL. The owner edits it. The owner and existing conversation partners can read it. |
+| `phoneDirectory/{number}` | Exact lookup with the verified E.164 number. Returns the UID and display name to registered phone users. Collection listing is denied. |
+| `chats/{chatId}` | The two sorted UIDs, latest-message summary, and server timestamps. Creation is atomic with the first message. |
+| `chats/{chatId}/messages/{messageId}` | Sender, recipient, text, timestamp, and read status. Access is restricted to participants. Only the recipient can set the read receipt. |
 
-### 🎨 4. Theme Customization & Design System (`LoopTheme`)
-- **Material 3 System**: Dynamically builds `ThemeData` using `ColorScheme.fromSeed` seeded with the selected accent palette.
-- **Theme Modes**: Supports **System Default**, **Light Mode**, and **Dark Mode**.
-- **5 Accent Color Palettes**: Choose between **Teal**, **Indigo**, **Rose**, **Amber**, and **Emerald** from the Settings screen.
+Authentication, profile lookup, and messaging use Firebase. Theme, accent, favorites, **Delete for me**, and **Clear for me** use local preferences. They are scoped to the Firebase account where applicable. Legacy demo users and messages are outside the Firestore data model.
 
----
+## Local checks
 
-### 💾 5. Local Data Persistence (`DemoStore`)
-- Uses `SharedPreferences` to serialize app state and message history locally as JSON (`messages_<contact_id>`, `favorites`, `user_name`, `user_bio`, `is_logged_in`).
-- Automatically loads stored preferences on startup and persists every state mutation (`send`, `deleteMessage`, `updateProfile`, `toggleFavorite`, `logout`).
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-- Flutter SDK **3.35.7 or newer**
-- Dart SDK **3.9.2 or newer**
-
-### Installation & Run
-
-1. Clone or navigate to the project directory:
-   ```sh
-   cd loop_chat
-   ```
-
-2. Fetch dependencies:
-   ```sh
-   flutter pub get
-   ```
-
-3. Run the application:
-   ```sh
-   flutter run
-   ```
-
-#### Platform Targets:
-
-- **Web Browser**:
-  ```sh
-  flutter run -d chrome
-  ```
-- **Android Release APK**:
-  ```sh
-  flutter build apk --release
-  ```
-  *(Output location: `build/app/outputs/flutter-apk/app-release.apk`)*
-- **Linux Desktop**:
-  ```sh
-  flutter run -d linux
-  ```
-
----
-
-## 🧪 Testing & Verification
-
-Run static analysis and the automated test suite:
-
-```sh
-# Static code analysis
+```powershell
 flutter analyze
-
-# Run unit & widget tests
 flutter test
-
-# Regenerate preview screenshots
-flutter test test/preview_test.dart --dart-define=CAPTURE_PREVIEWS=true
+flutter build apk --debug
+firebase emulators:exec --only firestore --project demo-loop-chat 'node --test test/firestore_rules_test.mjs'
 ```
 
----
+The widget suite uses fake services. The rules suite uses the local Firestore emulator and simulated identities. Neither sends an SMS or writes to the live project. Use the two-account procedure above to verify the live Firebase project.
 
-## 📸 Screenshots & Previews
-
-Generated widget preview captures are saved under `docs/screenshots/`:
-- `welcome.png`
-- `chats.png`
-- `conversation.png`
-- `profile-dark.png`
-- `desktop-dark.png`
-
----
-
-## 📄 License & Credits
-
-Adapted and enhanced from Huraira's original prototype. Free to use and modify.
+Existing screenshots are in [docs/screenshots](docs/screenshots). Run `flutter test test/preview_test.dart --dart-define=CAPTURE_PREVIEWS=true` to regenerate them with test data.

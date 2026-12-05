@@ -1,0 +1,199 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/widgets.dart';
+import 'package:loop_chat/app.dart';
+import 'package:loop_chat/chat_models.dart';
+import 'package:loop_chat/preferences.dart';
+import 'package:loop_chat/services/firestore_chat.dart';
+import 'package:loop_chat/services/phone_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const owner = PhoneSession('owner', '+923001234567');
+const friend = Profile(
+  uid: 'friend',
+  name: 'Abdul Ahad',
+  bio: 'Building something good.',
+);
+const other = Profile(uid: 'other', name: 'Zain Malik');
+const friendNumber = '+923001234568';
+const otherNumber = '+923001234569';
+
+class TestAuth implements PhoneAuth {
+  TestAuth(this.session);
+  PhoneSession? session;
+  final _changes = StreamController<PhoneSession?>.broadcast();
+  String? requestedNumber;
+  int requests = 0;
+  int? sentToken;
+  bool autoVerify = false;
+  FirebaseAuthException? sendError;
+
+  @override
+  Stream<PhoneSession?> get sessions async* {
+    yield session;
+    yield* _changes.stream;
+  }
+
+  @override
+  Future<void> requestCode(
+    String number, {
+    int? resendToken,
+    required void Function(VerifyCode verify, int? nextResendToken) codeSent,
+    required void Function(Future<void> Function() verify) autoVerified,
+    required void Function(FirebaseAuthException error) failed,
+  }) async {
+    requests++;
+    requestedNumber = number;
+    sentToken = resendToken;
+    if (sendError case final error?) {
+      failed(error);
+      return;
+    }
+    Future<void> signIn() async {
+      session = PhoneSession(owner.uid, number);
+      _changes.add(session);
+    }
+
+    if (autoVerify) {
+      autoVerified(signIn);
+      return;
+    }
+    codeSent((code) async {
+      if (code != '654321') {
+        throw FirebaseAuthException(code: 'invalid-verification-code');
+      }
+      await signIn();
+    }, 42);
+  }
+
+  @override
+  Future<void> signOut() async {
+    session = null;
+    _changes.add(null);
+  }
+}
+
+class TestBackend implements Profiles, Messaging {
+  final _profiles = {friend.uid: friend, other.uid: other};
+  final _numbers = {friendNumber: friend.uid, otherNumber: other.uid};
+  final _profileChanges = StreamController<Profile>.broadcast();
+  final _chatsChanged = StreamController<void>.broadcast();
+  final _messages = <String, List<Message>>{
+    directChatId(owner.uid, friend.uid): [
+      Message(
+        id: '1',
+        text: 'Nice to see you.',
+        senderId: friend.uid,
+        time: DateTime.utc(2026, 1, 1),
+        isRead: true,
+      ),
+    ],
+  };
+  bool failSend = false;
+
+  @override
+  Future<void> register(PhoneSession session) async {
+    _profiles.putIfAbsent(
+      session.uid,
+      () => Profile(uid: session.uid, name: 'Loop Chat user'),
+    );
+    _numbers[session.phoneNumber] = session.uid;
+  }
+
+  @override
+  Stream<Profile> watchProfile(String uid) async* {
+    yield _profiles[uid]!;
+    yield* _profileChanges.stream.where((profile) => profile.uid == uid);
+  }
+
+  @override
+  Future<Profile?> findByPhone(String number) async =>
+      _profiles[_numbers[number]];
+
+  @override
+  Future<void> updateProfile(
+    PhoneSession session,
+    String name,
+    String bio,
+  ) async {
+    final profile = Profile(uid: session.uid, name: name, bio: bio);
+    _profiles[session.uid] = profile;
+    _profileChanges.add(profile);
+  }
+
+  List<Conversation> _conversations(String uid) => [
+    for (final entry in _messages.entries)
+      if (entry.key.split('~').contains(uid))
+        Conversation(
+          peerId: entry.key.split('~').firstWhere((id) => id != uid),
+          lastMessageId: entry.value.last.id,
+          lastMessage: entry.value.last.text,
+          lastSenderId: entry.value.last.senderId,
+          time: entry.value.last.time,
+          isRead: entry.value.last.isRead,
+        ),
+  ]..sort((a, b) => b.time.compareTo(a.time));
+
+  @override
+  Stream<List<Conversation>> watchConversations(String uid) async* {
+    yield _conversations(uid);
+    yield* _chatsChanged.stream.map((_) => _conversations(uid));
+  }
+
+  @override
+  Stream<List<Message>> watchMessages(String uid, String peer) async* {
+    final id = directChatId(uid, peer);
+    List<Message> messages() => List.of(_messages[id] ?? []);
+    yield messages();
+    yield* _chatsChanged.stream.map((_) => messages());
+  }
+
+  @override
+  Future<void> send(String uid, String peer, String text) async {
+    if (failSend) {
+      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+    }
+    final id = directChatId(uid, peer);
+    final items = _messages.putIfAbsent(id, () => []);
+    items.add(
+      Message(
+        id: '${items.length + 1}',
+        text: text.trim(),
+        senderId: uid,
+        time: DateTime.now(),
+        isRead: false,
+      ),
+    );
+    _chatsChanged.add(null);
+  }
+
+  @override
+  Future<void> markRead(String uid, String peer, List<String> ids) async {
+    final id = directChatId(uid, peer);
+    _messages[id] = [
+      for (final message in _messages[id] ?? <Message>[])
+        if (ids.contains(message.id))
+          Message(
+            id: message.id,
+            text: message.text,
+            senderId: message.senderId,
+            time: message.time,
+            isRead: true,
+          )
+        else
+          message,
+    ];
+    _chatsChanged.add(null);
+  }
+}
+
+Future<Widget> testApp({TestAuth? auth, TestBackend? backend}) async {
+  final data = backend ?? TestBackend();
+  return LoopChatApp(
+    auth: auth ?? TestAuth(owner),
+    preferences: LoopPreferences(await SharedPreferences.getInstance()),
+    profiles: data,
+    messaging: data,
+  );
+}

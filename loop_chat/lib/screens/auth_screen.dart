@@ -1,37 +1,16 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../demo_store.dart';
+
+import '../services/errors.dart';
+import '../services/phone_auth.dart';
 import '../widgets/shared.dart';
-import 'welcome_screen.dart';
-
-class Country {
-  const Country({
-    required this.name,
-    required this.code,
-    required this.flag,
-    required this.digitLength,
-  });
-
-  final String name;
-  final String code;
-  final String flag;
-  final int digitLength;
-}
-
-const List<Country> kCountries = [
-  Country(name: 'Pakistan', code: '+92', flag: '🇵🇰', digitLength: 11),
-  Country(name: 'United States', code: '+1', flag: '🇺🇸', digitLength: 10),
-  Country(name: 'United Kingdom', code: '+44', flag: '🇬🇧', digitLength: 10),
-  Country(name: 'India', code: '+91', flag: '🇮🇳', digitLength: 10),
-  Country(name: 'United Arab Emirates', code: '+971', flag: '🇦🇪', digitLength: 9),
-  Country(name: 'Saudi Arabia', code: '+966', flag: '🇸🇦', digitLength: 9),
-  Country(name: 'Canada', code: '+1', flag: '🇨🇦', digitLength: 10),
-  Country(name: 'Australia', code: '+61', flag: '🇦🇺', digitLength: 9),
-];
 
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, required this.store});
-  final DemoStore store;
+  const AuthScreen({super.key, required this.auth});
+  final PhoneAuth auth;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -41,37 +20,151 @@ class _AuthScreenState extends State<AuthScreen> {
   final _phoneFormKey = GlobalKey<FormState>();
   final _otpFormKey = GlobalKey<FormState>();
 
-  late Country _selectedCountry = kCountries.first;
+  Country _selectedCountry = countries.first;
   final _phoneController = TextEditingController();
   final _otpController = TextEditingController();
 
-  bool _otpStep = false;
+  VerifyCode? _verifyCode;
+  String? _number;
+  int? _resendToken;
+  int _requestId = 0;
+  final _sentAt = <String, DateTime>{};
+  Timer? _cooldownTimer;
+  int _secondsLeft = 0;
+  bool _requesting = false;
+  bool _verifying = false;
+  bool _verified = false;
+  String? _error;
+
+  bool get _otpStep => _verifyCode != null;
+  bool get _busy => _requesting || _verifying || _verified;
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _phoneController.dispose();
     _otpController.dispose();
     super.dispose();
   }
 
-  void _generateOtp() {
-    if (_phoneFormKey.currentState!.validate()) {
-      HapticFeedback.lightImpact();
-      setState(() => _otpStep = true);
+  Future<void> _requestCode({bool resend = false}) async {
+    if (_busy) return;
+    if (!resend && !_phoneFormKey.currentState!.validate()) return;
+    final number = resend
+        ? _number!
+        : normalizePhone(_phoneController.text, country: _selectedCountry)!;
+    final remaining = _remaining(number);
+    if (remaining > 0) {
+      setState(
+        () =>
+            _error = 'Wait $remaining seconds before requesting another code.',
+      );
+      return;
+    }
+    HapticFeedback.lightImpact();
+    final requestId = ++_requestId;
+    setState(() {
+      _requesting = true;
+      _error = null;
+      _number = number;
+    });
+
+    void failed(Object error) {
+      if (!mounted || requestId != _requestId || _verified || _verifying) {
+        return;
+      }
+      setState(() {
+        _requesting = false;
+        _error = serviceError(
+          error,
+          'Could not send a verification code. Try again.',
+        );
+      });
+    }
+
+    try {
+      await widget.auth.requestCode(
+        number,
+        resendToken: resend ? _resendToken : null,
+        codeSent: (verify, token) {
+          if (!mounted || requestId != _requestId || _verified) return;
+          setState(() {
+            _verifyCode = verify;
+            _resendToken = token;
+            _otpController.clear();
+            _requesting = false;
+            _secondsLeft = 30;
+            _sentAt[number] = DateTime.now();
+          });
+          _cooldownTimer?.cancel();
+          _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+            final seconds = _remaining(number);
+            setState(() => _secondsLeft = seconds);
+            if (seconds == 0) timer.cancel();
+          });
+        },
+        autoVerified: (verify) {
+          if (!mounted || requestId != _requestId || _verified || _verifying) {
+            return;
+          }
+          unawaited(_signIn(verify));
+        },
+        failed: failed,
+      );
+    } catch (error) {
+      failed(error);
     }
   }
 
+  int _remaining(String number) {
+    final sentAt = _sentAt[number];
+    if (sentAt == null) return 0;
+    return (30 - DateTime.now().difference(sentAt).inSeconds).clamp(0, 30);
+  }
+
   void _verifyAndLogin() {
-    if (_otpFormKey.currentState!.validate()) {
-      HapticFeedback.lightImpact();
-      widget.store.login(_phoneController.text, _selectedCountry.code);
-      Navigator.of(
-        context,
-      ).pushAndRemoveUntil(
-        loopRoute(WelcomeScreen(store: widget.store)),
-        (route) => false,
+    if (_busy || !_otpFormKey.currentState!.validate()) return;
+    final verify = _verifyCode!;
+    final code = _otpController.text;
+    HapticFeedback.lightImpact();
+    unawaited(_signIn(() => verify(code)));
+  }
+
+  Future<void> _signIn(Future<void> Function() verify) async {
+    setState(() {
+      _requesting = false;
+      _verifying = true;
+      _error = null;
+    });
+    try {
+      await verify();
+      if (mounted) setState(() => _verified = true);
+    } on FirebaseAuthException catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error = serviceError(
+          error,
+          'Could not verify the code. Try again.',
+        ),
       );
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = 'Could not verify the code. Try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _verifying = false);
     }
+  }
+
+  void _changeNumber() {
+    _cooldownTimer?.cancel();
+    setState(() {
+      _requestId++;
+      _verifyCode = null;
+      _resendToken = null;
+      _secondsLeft = 0;
+      _error = null;
+    });
   }
 
   @override
@@ -107,8 +200,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     Center(
                       child: Text(
                         _otpStep
-                            ? 'Enter the code sent to ${_selectedCountry.code} ${_phoneController.text}'
-                            : 'Loop Chat will send a verification OTP code to confirm your number.',
+                            ? 'Enter the code sent to $_number'
+                            : 'Loop Chat will send an SMS code to verify your number.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: colors.onSurfaceVariant,
@@ -117,6 +210,16 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ),
                     ),
+                    if (_error case final error?) ...[
+                      const SizedBox(height: 16),
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          error,
+                          style: TextStyle(color: colors.error),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 32),
                     if (!_otpStep) ...[
                       Form(
@@ -136,33 +239,35 @@ class _AuthScreenState extends State<AuthScreen> {
                             DropdownButtonFormField<Country>(
                               key: const Key('country-picker'),
                               initialValue: _selectedCountry,
+                              isExpanded: true,
                               decoration: const InputDecoration(
                                 contentPadding: EdgeInsets.symmetric(
                                   horizontal: 16,
                                   vertical: 12,
                                 ),
                               ),
-                              items:
-                                  kCountries
-                                      .map(
-                                        (c) => DropdownMenuItem(
-                                          value: c,
-                                          child: Text(
-                                            '${c.flag}  ${c.name} (${c.code})',
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      )
-                                      .toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() => _selectedCountry = val);
-                                }
-                              },
+                              items: countries
+                                  .map(
+                                    (c) => DropdownMenuItem(
+                                      value: c,
+                                      child: Text(
+                                        '${c.flag}  ${c.name} (${c.code})',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: _busy
+                                  ? null
+                                  : (val) {
+                                      if (val != null) {
+                                        setState(() => _selectedCountry = val);
+                                      }
+                                    },
                             ),
                             const SizedBox(height: 20),
                             Text(
-                              'PHONE NUMBER (${_selectedCountry.digitLength} DIGITS)',
+                              'PHONE NUMBER',
                               style: const TextStyle(
                                 fontSize: 10,
                                 letterSpacing: 1.8,
@@ -174,8 +279,9 @@ class _AuthScreenState extends State<AuthScreen> {
                               key: const Key('phone-input'),
                               controller: _phoneController,
                               keyboardType: TextInputType.phone,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
+                              enabled: !_busy,
+                              autofillHints: const [
+                                AutofillHints.telephoneNumber,
                               ],
                               decoration: InputDecoration(
                                 prefixIcon: Padding(
@@ -197,20 +303,20 @@ class _AuthScreenState extends State<AuthScreen> {
                                   minWidth: 0,
                                   minHeight: 0,
                                 ),
-                                hintText:
-                                    'e.g. ${'0' * _selectedCountry.digitLength}',
+                                hintText: _selectedCountry.code == '+92'
+                                    ? '0300 1234567'
+                                    : 'Mobile number',
                               ),
                               validator: (val) {
                                 if (val == null || val.trim().isEmpty) {
                                   return 'Please enter your phone number.';
                                 }
-                                final clean = val.replaceAll(
-                                  RegExp(r'\D'),
-                                  '',
-                                );
-                                if (clean.length !=
-                                    _selectedCountry.digitLength) {
-                                  return 'Must be exactly ${_selectedCountry.digitLength} digits for ${_selectedCountry.name}.';
+                                if (normalizePhone(
+                                      val,
+                                      country: _selectedCountry,
+                                    ) ==
+                                    null) {
+                                  return 'Enter a valid mobile number.';
                                 }
                                 return null;
                               },
@@ -220,18 +326,21 @@ class _AuthScreenState extends State<AuthScreen> {
                               width: double.infinity,
                               child: FilledButton(
                                 key: const Key('generate-otp'),
-                                onPressed: _generateOtp,
-                                child: const Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Text('Generate OTP'),
-                                    SizedBox(width: 10),
-                                    Icon(
-                                      Icons.arrow_forward_rounded,
-                                      size: 18,
-                                    ),
-                                  ],
-                                ),
+                                onPressed: _busy ? null : _requestCode,
+                                child: _busy
+                                    ? const Text('Requesting code…')
+                                    : const Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Text('Send code'),
+                                          SizedBox(width: 10),
+                                          Icon(
+                                            Icons.arrow_forward_rounded,
+                                            size: 18,
+                                          ),
+                                        ],
+                                      ),
                               ),
                             ),
                           ],
@@ -258,6 +367,8 @@ class _AuthScreenState extends State<AuthScreen> {
                               keyboardType: TextInputType.number,
                               textAlign: TextAlign.center,
                               maxLength: 6,
+                              enabled: !_busy,
+                              autofillHints: const [AutofillHints.oneTimeCode],
                               style: const TextStyle(
                                 fontSize: 24,
                                 letterSpacing: 8,
@@ -274,8 +385,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                 if (val == null || val.trim().isEmpty) {
                                   return 'Please enter the OTP code.';
                                 }
-                                if (val.trim().length < 4) {
-                                  return 'OTP code must be at least 4 digits.';
+                                if (val.trim().length != 6) {
+                                  return 'Enter the six-digit code.';
                                 }
                                 return null;
                               },
@@ -285,16 +396,33 @@ class _AuthScreenState extends State<AuthScreen> {
                               width: double.infinity,
                               child: FilledButton(
                                 key: const Key('verify-otp'),
-                                onPressed: _verifyAndLogin,
-                                child: const Text('Verify & Continue'),
+                                onPressed: _busy ? null : _verifyAndLogin,
+                                child: Text(
+                                  _verifying || _verified
+                                      ? 'Verifying…'
+                                      : 'Verify & Continue',
+                                ),
                               ),
                             ),
                             const SizedBox(height: 12),
                             Center(
                               child: TextButton(
-                                onPressed:
-                                    () => setState(() => _otpStep = false),
+                                onPressed: _busy ? null : _changeNumber,
                                 child: const Text('Change phone number'),
+                              ),
+                            ),
+                            Center(
+                              child: TextButton(
+                                onPressed: _busy || _secondsLeft > 0
+                                    ? null
+                                    : () => _requestCode(resend: true),
+                                child: Text(
+                                  _requesting
+                                      ? 'Requesting code…'
+                                      : _secondsLeft > 0
+                                      ? 'Resend code in ${_secondsLeft}s'
+                                      : 'Resend code',
+                                ),
                               ),
                             ),
                           ],
