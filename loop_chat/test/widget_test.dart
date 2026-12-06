@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:loop_chat/chat_models.dart';
 import 'package:loop_chat/screens/home_screen.dart';
+import 'package:loop_chat/widgets/shared.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
@@ -290,6 +291,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Pending'), findsOneWidget);
       expect(find.text('Add Friend'), findsNothing);
+      expect(
+        (await backend.watchConversations(owner.uid).first).any(
+          (chat) => chat.peerId == other.uid,
+        ),
+        isFalse,
+      );
       await tester.tap(find.text('Requests'));
       await tester.pumpAndSettle();
       expect(find.text('Outgoing'), findsOneWidget);
@@ -315,36 +322,130 @@ void main() {
     await openApp(tester, backend: backend);
     await tester.tap(find.text('People'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Requests'));
-    await tester.pumpAndSettle();
-    expect(find.text('No incoming requests.'), findsOneWidget);
+    final count = find.byKey(const Key('pending-request-count'));
+    expect(count, findsNothing);
 
-    await backend.sendRequest(other, ownerProfile);
+    const url = 'https://example.test/sender.png';
+    await backend.sendRequest(
+      Profile(uid: other.uid, name: other.name, photoUrl: url),
+      ownerProfile,
+    );
     await tester.pumpAndSettle();
+    expect(find.text('Incoming requests'), findsOneWidget);
     expect(find.text(other.name), findsOneWidget);
+    expect(
+      tester.widget<Badge>(count).label,
+      isA<Text>().having((text) => text.data, 'data', '1'),
+    );
+    final avatar = tester
+        .widgetList<PersonAvatar>(find.byType(PersonAvatar))
+        .firstWhere((avatar) => avatar.name == other.name);
+    expect(
+      avatar.photo,
+      isA<NetworkImage>().having((image) => image.url, 'url', url),
+    );
+    expect(
+      tester.getTopLeft(find.text('Incoming requests')).dy,
+      lessThan(tester.getTopLeft(find.text('Find People')).dy),
+    );
     await tester.tap(find.text('Accept'));
     await tester.pumpAndSettle();
-    expect(find.text('Accepted'), findsOneWidget);
-    await tester.tap(find.text('Friends'));
+    expect(count, findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Friends'));
     await tester.pumpAndSettle();
     expect(find.text(other.name), findsOneWidget);
 
     await backend.sendRequest(friend, ownerProfile);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Requests'));
-    await tester.pumpAndSettle();
+    expect(count, findsOneWidget);
     await tester.tap(find.text('Reject'));
     await tester.pumpAndSettle();
-    expect(find.text('Rejected'), findsOneWidget);
+    expect(count, findsNothing);
     expect(find.text('Accept'), findsNothing);
-    await tester.tap(find.text('Friends'));
-    await tester.pumpAndSettle();
     expect(find.text(friend.name), findsNothing);
-    expect(find.text(other.name), findsOneWidget);
+    await tester.tap(find.text('Requests'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Request rejected · Try again in'),
+      findsOneWidget,
+    );
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(backend.activeFriendListeners, 0);
+  });
+
+  testWidgets(
+    'Find People hides Add Friend during cooldown and permits a new request after expiry',
+    (tester) async {
+      final backend = TestBackend();
+      await backend.sendRequest(other, ownerProfile);
+      await backend.respond(owner.uid, other.uid, FriendRequestStatus.rejected);
+
+      backend.requestClock = () =>
+          DateTime.now().subtract(const Duration(days: 8));
+      await backend.sendRequest(ownerProfile, friend);
+      await backend.respond(
+        friend.uid,
+        owner.uid,
+        FriendRequestStatus.rejected,
+      );
+      backend.requestClock = DateTime.now;
+
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+      final search = find.byKey(const Key('search'));
+      final lookup = find.byKey(const Key('find-by-phone'));
+      await tester.enterText(search, otherNumber);
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Request rejected · Try again in'),
+        findsOneWidget,
+      );
+      expect(find.text('Add Friend'), findsNothing);
+      expect(find.text('Message'), findsOneWidget);
+
+      await tester.enterText(search, friendNumber);
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Request rejected · You can send a new request'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Add Friend'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pending'), findsOneWidget);
+      final retries = backend
+          .requestsFor(owner.uid)
+          .where((request) => request.peerId(owner.uid) == friend.uid);
+      expect(retries.single.respondedAt, isNull);
+      expect(retries.single.status, FriendRequestStatus.pending);
+    },
+  );
+
+  testWidgets('sending a direct message leaves friend requests empty', (
+    tester,
+  ) async {
+    final backend = TestBackend();
+    await openApp(tester, backend: backend);
+    await tester.tap(find.text('People'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('search')), otherNumber);
+    await tester.tap(find.byKey(const Key('find-by-phone')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Message'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('message-input')),
+      'Hello from People',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('send-message')));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello from People'), findsOneWidget);
+    expect(backend.requestsFor(owner.uid), isEmpty);
   });
 
   testWidgets('desktop uses a navigation rail', (tester) async {

@@ -21,6 +21,8 @@ enum FriendRequestStatus {
   final String label;
 }
 
+const friendRequestCooldown = Duration(days: 7);
+
 class FriendRequest {
   const FriendRequest({
     required this.senderId,
@@ -29,6 +31,7 @@ class FriendRequest {
     required this.senderName,
     required this.receiverName,
     required this.createdAt,
+    this.senderPhotoUrl = '',
     this.respondedAt,
   });
 
@@ -37,10 +40,20 @@ class FriendRequest {
   final FriendRequestStatus status;
   final String senderName;
   final String receiverName;
+  final String senderPhotoUrl;
   final DateTime? createdAt;
   final DateTime? respondedAt;
 
   String peerId(String uid) => uid == senderId ? receiverId : senderId;
+
+  DateTime? get retryAt => status == FriendRequestStatus.rejected
+      ? respondedAt?.toUtc().add(friendRequestCooldown)
+      : null;
+
+  bool canRetryAt(DateTime now) {
+    final deadline = retryAt;
+    return deadline != null && !now.isBefore(deadline);
+  }
 }
 
 class Conversation {

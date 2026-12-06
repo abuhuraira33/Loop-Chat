@@ -106,7 +106,8 @@ service cloud.firestore {
       function validRequest(data) {
         let fields = ['participants', 'senderId', 'receiverId', 'status',
           'senderName', 'receiverName', 'createdAt', 'respondedAt'];
-        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        return data.keys().hasAll(fields)
+          && data.keys().hasOnly(fields.concat(['senderPhotoUrl']))
           && data.senderId == request.auth.uid && validUid(data.senderId)
           && validUid(data.receiverId) && data.senderId != data.receiverId
           && pairId == directId(data.senderId, data.receiverId)
@@ -116,17 +117,31 @@ service cloud.firestore {
           && data.senderName is string && data.receiverName is string
           && exists(userPath(data.senderId)) && exists(userPath(data.receiverId))
           && data.senderName == get(profilePath(data.senderId)).data.displayName
-          && data.receiverName == get(profilePath(data.receiverId)).data.displayName;
+          && data.receiverName == get(profilePath(data.receiverId)).data.displayName
+          && (!('senderPhotoUrl' in data) || (data.senderPhotoUrl is string
+            && data.senderPhotoUrl == get(profilePath(data.senderId)).data.photoUrl));
+      }
+
+      function canRespond() {
+        return request.auth.uid == resource.data.receiverId
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt'])
+          && request.resource.data.status in ['accepted', 'rejected']
+          && request.resource.data.respondedAt == request.time;
+      }
+
+      function canRetry() {
+        return resource.data.status == 'rejected'
+          && resource.data.respondedAt is timestamp
+          && request.time >= resource.data.respondedAt + duration.value(7, 'd')
+          && request.resource.data.participants == resource.data.participants
+          && validRequest(request.resource.data);
       }
 
       allow get: if signedIn() && (canCheckMissing() || member(resource.data));
       allow list: if member(resource.data);
       allow create: if signedIn() && validRequest(request.resource.data);
-      allow update: if signedIn() && request.auth.uid == resource.data.receiverId
-        && resource.data.status == 'pending'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt'])
-        && request.resource.data.status in ['accepted', 'rejected']
-        && request.resource.data.respondedAt == request.time;
+      allow update: if member(resource.data) && (canRespond() || canRetry());
     }
 
     match /chats/{chatId} {

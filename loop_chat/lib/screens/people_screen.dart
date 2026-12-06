@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../chat_models.dart';
@@ -38,11 +40,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
   Contact? _result;
   bool _lookingUp = false;
   String? _searchError;
+  Timer? _cooldownTimer;
 
   ChatStore get _store => widget.store;
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -146,6 +150,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
     required String name,
     String? status,
     Contact? contact,
+    ImageProvider? photo,
     required List<Widget> actions,
   }) => Card(
     child: Padding(
@@ -158,7 +163,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
               PersonAvatar(
                 name: name,
                 color: contact?.color ?? const Color(0xFFCFE5DE),
-                photo: contact?.photo,
+                photo: photo ?? contact?.photo,
                 radius: 20,
               ),
               const SizedBox(width: 12),
@@ -194,16 +199,60 @@ class _PeopleScreenState extends State<PeopleScreen> {
     ),
   );
 
-  Widget _foundContact(Contact contact) {
+  String _requestStatus(FriendRequest request, DateTime now) {
+    if (request.status != FriendRequestStatus.rejected) {
+      return request.status.label;
+    }
+    final deadline = request.retryAt;
+    if (deadline == null) return 'Request rejected';
+    final remaining = deadline.difference(now);
+    if (remaining <= Duration.zero) {
+      return 'Request rejected · You can send a new request';
+    }
+
+    final minutes = Duration(minutes: remaining.inMinutes);
+    final period = [
+      if (minutes.inDays > 0) '${minutes.inDays}d',
+      if (minutes.inHours % 24 > 0) '${minutes.inHours % 24}h',
+      if (minutes.inMinutes % 60 > 0) '${minutes.inMinutes % 60}m',
+    ].join(' ');
+    return 'Request rejected · Try again in ${period.isEmpty ? 'less than a minute' : period}';
+  }
+
+  void _scheduleCooldownRefresh(
+    DateTime now,
+    Iterable<FriendRequest> requests,
+  ) {
+    _cooldownTimer?.cancel();
+    Duration? next;
+    for (final request in requests) {
+      final remaining = request.retryAt?.difference(now);
+      if (remaining != null &&
+          remaining > Duration.zero &&
+          (next == null || remaining < next)) {
+        next = remaining;
+      }
+    }
+    if (next == null) return;
+    const interval = Duration(minutes: 1);
+    _cooldownTimer = Timer(
+      next < interval ? next : interval,
+      () => setState(() {}),
+    );
+  }
+
+  Widget _foundContact(Contact contact, DateTime now) {
     final request = _store.requestFor(contact.id);
     return _card(
       name: contact.name,
-      status: request?.status == FriendRequestStatus.accepted
+      status: request == null
+          ? null
+          : request.status == FriendRequestStatus.accepted
           ? 'Friends'
-          : request?.status.label,
+          : _requestStatus(request, now),
       contact: contact,
       actions: [
-        if (request == null)
+        if (request == null || request.canRetryAt(now))
           FilledButton(
             onPressed:
                 _store.friendsLoading ||
@@ -215,10 +264,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     () => _store.sendFriendRequest(contact),
                   ),
             child: const Text('Add Friend'),
-          )
-        else if (request.status == FriendRequestStatus.pending &&
-            request.receiverId == _store.uid)
-          ..._responseActions(request),
+          ),
         TextButton(
           onPressed: () => widget.onMessage(contact),
           child: const Text('Message'),
@@ -227,7 +273,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
     );
   }
 
-  List<Widget> _findPeople() {
+  List<Widget> _findPeople(DateTime now) {
     final query = _search.text.trim().toLowerCase();
     final known = _store.contacts.where(
       (contact) => contact.name.toLowerCase().contains(query),
@@ -261,33 +307,44 @@ class _PeopleScreenState extends State<PeopleScreen> {
       ),
       const SizedBox(height: 8),
       if (_result case final result?)
-        _foundContact(result)
+        _foundContact(result, now)
       else
-        for (final contact in known) _foundContact(contact),
+        for (final contact in known) _foundContact(contact, now),
     ];
   }
 
-  List<Widget> _requests() => [
-    Text('Incoming', style: Theme.of(context).textTheme.titleMedium),
-    if (_store.incomingRequests.isEmpty) const Text('No incoming requests.'),
-    for (final request in _store.incomingRequests)
-      _card(
-        name: request.senderName,
-        status: request.status.label,
-        actions: request.status == FriendRequestStatus.pending
-            ? _responseActions(request)
-            : [],
-      ),
-    const SizedBox(height: 16),
-    Text('Outgoing', style: Theme.of(context).textTheme.titleMedium),
-    if (_store.outgoingRequests.isEmpty) const Text('No outgoing requests.'),
-    for (final request in _store.outgoingRequests)
-      _card(
-        name: request.receiverName,
-        status: request.status.label,
-        actions: [],
-      ),
-  ];
+  List<Widget> _requests(
+    List<FriendRequest> incoming,
+    List<FriendRequest> outgoing,
+    DateTime now,
+  ) {
+    final previous = incoming.where(
+      (request) => request.status != FriendRequestStatus.pending,
+    );
+    final titleStyle = Theme.of(context).textTheme.titleMedium;
+    return [
+      if (incoming.isEmpty) const Text('No incoming requests.'),
+      if (previous.isNotEmpty) ...[
+        Text('Previous incoming requests', style: titleStyle),
+        for (final request in previous)
+          _card(
+            name: request.senderName,
+            photo: _store.requestSenderPhoto(request),
+            status: _requestStatus(request, now),
+            actions: [],
+          ),
+      ],
+      const SizedBox(height: 16),
+      Text('Outgoing', style: titleStyle),
+      if (outgoing.isEmpty) const Text('No outgoing requests.'),
+      for (final request in outgoing)
+        _card(
+          name: request.receiverName,
+          status: _requestStatus(request, now),
+          actions: [],
+        ),
+    ];
+  }
 
   List<Widget> _friends() => [
     if (_store.friends.isEmpty)
@@ -307,9 +364,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final pending = _store.incomingRequests
-        .where((request) => request.status == FriendRequestStatus.pending)
-        .length;
+    final now = DateTime.now();
+    final incoming = _store.incomingRequests;
+    final outgoing = _store.outgoingRequests;
+    final pending = incoming.where(
+      (request) => request.status == FriendRequestStatus.pending,
+    );
+    _scheduleCooldownRefresh(now, [...incoming, ...outgoing]);
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 40),
       children: [
@@ -334,15 +395,36 @@ class _PeopleScreenState extends State<PeopleScreen> {
           ],
         ),
         const SizedBox(height: 12),
+        if (pending.isNotEmpty && _store.friendsError == null) ...[
+          Row(
+            children: [
+              Text(
+                'Incoming requests',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(width: 8),
+              Badge.count(
+                key: const Key('pending-request-count'),
+                count: pending.length,
+                largeSize: 22,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final request in pending)
+            _card(
+              name: request.senderName,
+              photo: _store.requestSenderPhoto(request),
+              actions: _responseActions(request),
+            ),
+          const SizedBox(height: 12),
+        ],
         Wrap(
           spacing: 8,
           children: [
             for (final view in _PeopleView.values)
               ChoiceChip(
                 label: Text(view.label),
-                avatar: view == _PeopleView.requests && pending > 0
-                    ? Text('$pending')
-                    : null,
                 selected: _view == view,
                 showCheckmark: false,
                 onSelected: (_) => setState(() => _view = view),
@@ -364,11 +446,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
           ),
         ],
         if (_store.friendsLoading) const LinearProgressIndicator(),
-        if (_view == _PeopleView.find) ..._findPeople(),
+        if (_view == _PeopleView.find) ..._findPeople(now),
         if (!_store.friendsLoading && _store.friendsError == null)
           ...switch (_view) {
             _PeopleView.find => <Widget>[],
-            _PeopleView.requests => _requests(),
+            _PeopleView.requests => _requests(incoming, outgoing, now),
             _PeopleView.friends => _friends(),
           },
       ],

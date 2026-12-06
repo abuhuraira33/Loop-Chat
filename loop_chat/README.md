@@ -27,7 +27,7 @@ The Android package is `com.ibad.loopchat`. Firebase is configured for `loop-cha
 
 1. Run the debug build on two Android devices or emulator instances. On the first, sign in as account A. On the second, sign in as account B. For a test-number run, use the numbers and codes configured in the Console.
 2. For each new account, enter a name on **Profile Setup** and save. Returning accounts open **Chats** directly. To distinguish existing accounts during the test, change their names in **You → Edit profile**.
-3. On A, select **People → Find People**, enter B's full number, and choose **Find by phone**. Tap **Add Friend** and check **Requests → Outgoing** for **Pending**. On B, open **People → Requests** and accept the incoming request. Confirm both accounts appear in each other's **Friends** view.
+3. On A, select **People → Find People**, enter B's full number, and choose **Find by phone**. Tap **Add Friend** and check **Requests → Outgoing** for **Pending**. On B, open **People** and accept the request shown at the top. Confirm both accounts appear in each other's **Friends** view.
 4. On A, choose **Message** from **Friends** and send a message. Confirm the conversation appears under **Chats** on B without a refresh. Open it on B and reply. Confirm the reply and read receipt arrive on A.
 5. Fully close and reopen both apps. Verify that each session is restored and the conversation and messages are still present. Sign out from **You** and verify that sign-in is required again.
 
@@ -38,7 +38,7 @@ The Android package is `com.ibad.loopchat`. Firebase is configured for `loop-cha
 | `users/{uid}` | Private UID, verified phone number, and server timestamps. Only the account owner can read it. |
 | `profiles/{uid}` | Display name, bio, and photo URL. The owner edits it. The owner and existing conversation partners can read it. |
 | `phoneDirectory/{number}` | Exact lookup with the verified E.164 number. Returns the UID, display name, and published photo URL when available. Collection listing is denied. |
-| `friendRequests/{pairId}` | One document per sorted UID pair. Both participants can see its status. Only the recipient can accept or reject a pending request. Accepted requests supply both friends lists. |
+| `friendRequests/{pairId}` | One document per sorted UID pair. Both participants can see its status. Only the recipient can accept or reject a pending request. Accepted requests supply both friends lists. After rejection either participant can send again once seven days have elapsed on the Firestore clock. |
 | `chats/{chatId}` | The two sorted UIDs, latest-message summary, and server timestamps. Creation is atomic with the first message. |
 | `chats/{chatId}/messages/{messageId}` | Sender, recipient, text, timestamp, and read status. Access is restricted to participants. Only the recipient can set the read receipt. |
 

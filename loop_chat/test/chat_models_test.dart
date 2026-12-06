@@ -38,6 +38,26 @@ void main() {
     expect(() => directChatId('z', 'z'), throwsArgumentError);
   });
 
+  test('friend retry unlocks at seven elapsed days in UTC', () {
+    final rejectedAt = DateTime.utc(2026, 3, 7, 12);
+    final request = FriendRequest(
+      senderId: 'sender',
+      receiverId: 'receiver',
+      senderName: 'Sender',
+      receiverName: 'Receiver',
+      status: FriendRequestStatus.rejected,
+      createdAt: rejectedAt.subtract(const Duration(hours: 1)),
+      respondedAt: rejectedAt.toLocal(),
+    );
+    final deadline = DateTime.utc(2026, 3, 14, 12);
+    expect(request.retryAt, deadline);
+    expect(
+      request.canRetryAt(deadline.subtract(const Duration(microseconds: 1))),
+      isFalse,
+    );
+    expect(request.canRetryAt(deadline), isTrue);
+  });
+
   test(
     'profile photo persists only for the account that selected it',
     () async {

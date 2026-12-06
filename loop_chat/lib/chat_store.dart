@@ -19,8 +19,10 @@ class Contact {
   String get id => profile.uid;
   String get name => profile.name;
   String get bio => profile.bio;
-  ImageProvider? get photo {
-    final uri = Uri.tryParse(profile.photoUrl);
+  ImageProvider? get photo => photoFromUrl(profile.photoUrl);
+
+  static ImageProvider? photoFromUrl(String url) {
+    final uri = Uri.tryParse(url);
     return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
         ? NetworkImage(uri.toString())
         : null;
@@ -118,6 +120,10 @@ class ChatStore extends ChangeNotifier {
 
   List<FriendRequest> get outgoingRequests =>
       _requests.values.where((request) => request.senderId == uid).toList();
+
+  ImageProvider? requestSenderPhoto(FriendRequest request) =>
+      _contacts[request.senderId]?.photo ??
+      Contact.photoFromUrl(request.senderPhotoUrl);
 
   List<Contact> get friends => [
     for (final entry in _requests.entries)
@@ -244,7 +250,8 @@ class ChatStore extends ChangeNotifier {
     if (profile == null || signingOut) {
       throw StateError('Your profile is unavailable.');
     }
-    if (_requests.containsKey(contact.id)) return;
+    final request = requestFor(contact.id);
+    if (request != null && !request.canRetryAt(DateTime.now())) return;
     await _friendService.sendRequest(profile, contact.profile);
   }
 
@@ -255,7 +262,12 @@ class ChatStore extends ChangeNotifier {
     if (request.receiverId != uid || signingOut) {
       throw StateError('Only the recipient can respond to this request.');
     }
-    await _friendService.respond(uid, request.senderId, status);
+    await _friendService.respond(
+      uid,
+      request.senderId,
+      status,
+      expectedCreatedAt: request.createdAt,
+    );
   }
 
   void retryChats() {

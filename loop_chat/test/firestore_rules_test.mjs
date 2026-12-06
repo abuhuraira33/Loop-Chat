@@ -117,6 +117,16 @@ function respond(actor, path, value, extra = {}) {
   return commit(actor, write(path, { status: value, ...extra }, { merge: true, timestamps: ['respondedAt'] }));
 }
 
+async function seedRejectionTime(path, time) {
+  // Only the emulator fixture can backdate a rejection. Client writes use rules.
+  const response = await fetch(`${base}/${path}?updateMask.fieldPaths=respondedAt`, {
+    method: 'PATCH',
+    headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
+    body: JSON.stringify({ fields: { respondedAt: { timestampValue: time.toISOString() } } }),
+  });
+  await status(response, 200);
+}
+
 test('friend requests are private, canonical and can only be answered by the receiver', async () => {
   const sender = { uid: 'friend_a', phone: '+923001234571' };
   const receiver = { uid: 'friend_b', phone: '+923001234572' };
@@ -132,12 +142,16 @@ test('friend requests are private, canonical and can only be answered by the rec
   await status(await sendFriendRequest(sender, receiver, sender, { senderName: 'Spoofed' }), 403);
   await status(await sendFriendRequest(sender, receiver, sender, { phone: sender.phone }), 403);
   await status(await sendFriendRequest(sender, receiver, sender, {}, 'friendRequests/friend_b~friend_a'), 403);
-  await status(await sendFriendRequest(sender, receiver), 200);
+  const senderPhotoUrl = 'https://example.test/profile.png';
+  await status(await commit(sender, write(`profiles/${sender.uid}`, { photoUrl: senderPhotoUrl }, { merge: true })), 200);
+  await status(await sendFriendRequest(sender, receiver, sender, { senderPhotoUrl: 'https://example.test/other.png' }), 403);
+  await status(await sendFriendRequest(sender, receiver, sender, { senderPhotoUrl }), 200);
   await status(await sendFriendRequest(sender, receiver), 403);
   await status(await sendFriendRequest(receiver, sender), 403);
 
   const incoming = await status(await query(receiver, receiver.uid, 'friendRequests'), 200);
   assert.equal(incoming.find(({ document }) => document?.name.endsWith(path)).document.fields.status.stringValue, 'pending');
+  assert.equal(incoming.find(({ document }) => document?.name.endsWith(path)).document.fields.senderPhotoUrl.stringValue, senderPhotoUrl);
   await status(await query(outside, receiver.uid, 'friendRequests'), 403);
   await status(await request(outside, `/${path}`), 403);
   await status(await request(receiver, `/profiles/${sender.uid}`), 403);
@@ -145,6 +159,7 @@ test('friend requests are private, canonical and can only be answered by the rec
   await status(await respond(sender, path, 'rejected'), 403);
   await status(await respond(outside, path, 'accepted'), 403);
   await status(await respond(receiver, path, 'accepted', { senderName: 'Changed' }), 403);
+  await status(await respond(receiver, path, 'accepted', { senderPhotoUrl: '' }), 403);
   await status(await respond(receiver, path, 'accepted'), 200);
 
   for (const [viewer, peer] of [[sender, receiver], [receiver, sender]]) {
@@ -157,7 +172,7 @@ test('friend requests are private, canonical and can only be answered by the rec
   await status(await request(receiver, `/${path}`, { method: 'DELETE' }), 403);
 });
 
-test('simultaneous requests share one document and a rejection is terminal', async () => {
+test('one request per pair, with a seven-day cooldown in both directions', async () => {
   const first = { uid: 'parallel_a', phone: '+923001234574' };
   const second = { uid: 'parallel_b', phone: '+923001234575' };
   for (const user of [first, second]) await status(await register(user), 200);
@@ -169,12 +184,31 @@ test('simultaneous requests share one document and a rejection is terminal', asy
   const path = requestPath(first, second);
   const pending = await status(await request(first, `/${path}`), 200);
   const receiver = pending.fields.receiverId.stringValue === first.uid ? first : second;
+  const sender = receiver.uid === first.uid ? second : first;
   await status(await respond(receiver, path, 'rejected'), 200);
   const rejected = await status(await request(second, `/${path}`), 200);
   assert.equal(rejected.fields.status.stringValue, 'rejected');
+  assert.ok(rejected.fields.respondedAt.timestampValue);
   await status(await respond(receiver, path, 'accepted'), 403);
-  await status(await sendFriendRequest(first, second), 403);
-  await status(await sendFriendRequest(second, first), 403);
+  await status(await commit(receiver, write(path, { respondedAt: 'backdated' }, { merge: true })), 403);
+
+  const sevenDays = 7 * 24 * 60 * 60 * 1000;
+  const margin = 5 * 60 * 1000;
+  await seedRejectionTime(path, new Date(Date.now() - sevenDays + margin));
+  await status(await sendFriendRequest(sender, receiver), 403);
+  await status(await sendFriendRequest(receiver, sender), 403);
+
+  await seedRejectionTime(path, new Date(Date.now() - sevenDays - margin));
+  await status(await sendFriendRequest(receiver, sender), 200);
+  const retried = await status(await request(first, `/${path}`), 200);
+  assert.equal(retried.fields.senderId.stringValue, receiver.uid);
+  assert.equal(retried.fields.status.stringValue, 'pending');
+  assert.equal(retried.fields.respondedAt.nullValue, null);
+  await status(await respond(receiver, path, 'accepted'), 403);
+  await status(await respond(sender, path, 'rejected'), 200);
+  await status(await sendFriendRequest(receiver, sender), 403);
+  await seedRejectionTime(path, new Date(Date.now() - sevenDays - margin));
+  await status(await sendFriendRequest(receiver, sender), 200);
 });
 
 test('registered accounts can trade messages while outsiders and invalid writes are denied', async () => {

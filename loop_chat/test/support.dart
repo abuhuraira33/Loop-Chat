@@ -93,6 +93,7 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   final _chatsChanged = StreamController<void>.broadcast();
   final _friendChanges = StreamController<void>.broadcast();
   final _requests = <String, FriendRequest>{};
+  DateTime Function() requestClock = DateTime.now;
   int activeFriendListeners = 0;
   final _messages = <String, List<Message>>{
     directChatId(owner.uid, friend.uid): [
@@ -221,38 +222,38 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
     _chatsChanged.add(null);
   }
 
+  List<FriendRequest> requestsFor(String uid) => _requests.values
+      .where((request) => request.senderId == uid || request.receiverId == uid)
+      .toList();
+
   @override
   Stream<List<FriendRequest>> watchRequests(String uid) =>
       Stream.multi((controller) {
-        List<FriendRequest> requests() => _requests.values
-            .where(
-              (request) => request.senderId == uid || request.receiverId == uid,
-            )
-            .toList();
         activeFriendListeners++;
         final subscription = _friendChanges.stream.listen(
-          (_) => controller.addSync(requests()),
+          (_) => controller.addSync(requestsFor(uid)),
         );
         controller.onCancel = () {
           activeFriendListeners--;
           return subscription.cancel();
         };
-        controller.add(requests());
+        controller.add(requestsFor(uid));
       });
 
   @override
   Future<void> sendRequest(Profile sender, Profile receiver) async {
     final id = directChatId(sender.uid, receiver.uid);
-    _requests.putIfAbsent(
-      id,
-      () => FriendRequest(
-        senderId: sender.uid,
-        receiverId: receiver.uid,
-        senderName: sender.name,
-        receiverName: receiver.name,
-        status: FriendRequestStatus.pending,
-        createdAt: DateTime.now(),
-      ),
+    final now = requestClock();
+    final previous = _requests[id];
+    if (previous != null && !previous.canRetryAt(now)) return;
+    _requests[id] = FriendRequest(
+      senderId: sender.uid,
+      receiverId: receiver.uid,
+      senderName: sender.name,
+      receiverName: receiver.name,
+      senderPhotoUrl: sender.photoUrl,
+      status: FriendRequestStatus.pending,
+      createdAt: now,
     );
     _friendChanges.add(null);
   }
@@ -261,22 +262,27 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   Future<void> respond(
     String uid,
     String peerId,
-    FriendRequestStatus status,
-  ) async {
+    FriendRequestStatus status, {
+    DateTime? expectedCreatedAt,
+  }) async {
     final id = directChatId(uid, peerId);
     final request = _requests[id];
     if (request == null || request.receiverId != uid) {
       throw StateError('Not the receiver.');
     }
     if (request.status != FriendRequestStatus.pending) return;
+    if (expectedCreatedAt != null && request.createdAt != expectedCreatedAt) {
+      throw StateError('This request has changed.');
+    }
     _requests[id] = FriendRequest(
       senderId: request.senderId,
       receiverId: request.receiverId,
       senderName: request.senderName,
       receiverName: request.receiverName,
+      senderPhotoUrl: request.senderPhotoUrl,
       status: status,
       createdAt: request.createdAt,
-      respondedAt: DateTime.now(),
+      respondedAt: requestClock(),
     );
     _friendChanges.add(null);
   }
