@@ -48,6 +48,7 @@ class FirestoreProfiles implements Profiles {
       transaction.set(phone, {
         'uid': session.uid,
         'displayName': existing.name,
+        if (existing.photoUrl.isNotEmpty) 'photoUrl': existing.photoUrl,
       });
       return existing;
     });
@@ -95,6 +96,7 @@ class FirestoreProfiles implements Profiles {
     uid: uid,
     name: data['displayName'] as String,
     bio: data['bio'] as String,
+    photoUrl: data['photoUrl'] as String? ?? '',
   );
 
   @override
@@ -108,6 +110,7 @@ class FirestoreProfiles implements Profiles {
         : Profile(
             uid: value['uid'] as String,
             name: value['displayName'] as String,
+            photoUrl: value['photoUrl'] as String? ?? '',
           );
   }
 

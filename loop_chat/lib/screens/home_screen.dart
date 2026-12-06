@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../chat_store.dart';
-import '../services/errors.dart';
-import '../services/phone_auth.dart';
 import '../widgets/shared.dart';
 import 'chat_screen.dart';
+import 'people_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -21,7 +19,6 @@ class _HomeScreenState extends State<HomeScreen> {
   final _search = TextEditingController();
   String _query = '';
   Contact? _selectedContact;
-  bool _lookingUp = false;
 
   @override
   void dispose() {
@@ -45,54 +42,19 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _findByPhone() async {
-    if (_lookingUp) return;
-    final number = normalizePhone(_search.text);
-    if (number == null) {
-      _showError(
-        'Enter a mobile number with country code, such as +923001234567.',
-      );
-      return;
-    }
-    if (number == widget.store.phoneNumber) {
-      _showError('This is your own number.');
-      return;
-    }
-    setState(() => _lookingUp = true);
-    try {
-      final contact = await widget.store.findContact(number);
-      if (!mounted || _tab != 1) return;
-      if (contact == null) {
-        _showError('No Loop Chat user was found for that number.');
-        return;
-      }
-      setState(() {
-        _search.clear();
-        _query = '';
-      });
-      await _openChat(contact);
-    } catch (error) {
-      if (mounted) {
-        _showError(
-          serviceError(error, 'Could not look up this number. Try again.'),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _lookingUp = false);
-    }
-  }
-
-  void _showError(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.store,
     builder: (context, _) {
       final wide = MediaQuery.sizeOf(context).width >= 760;
+      final list = _tab == 1
+          ? PeopleScreen(
+              key: const ValueKey('people'),
+              store: widget.store,
+              onMessage: _openChat,
+              onProfile: () => _selectTab(2),
+            )
+          : _conversationList(context);
       return Scaffold(
         body: SafeArea(
           child: Center(
@@ -147,10 +109,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           : wide
                           ? Row(
                               children: [
-                                SizedBox(
-                                  width: 380,
-                                  child: _conversationList(context),
-                                ),
+                                SizedBox(width: 380, child: list),
                                 const VerticalDivider(width: 1),
                                 Expanded(
                                   child: _selectedContact != null
@@ -170,7 +129,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ],
                             )
-                          : _conversationList(context),
+                          : list,
                     ),
                   ),
                 ],
@@ -216,22 +175,20 @@ class _HomeScreenState extends State<HomeScreen> {
   );
 
   Widget _conversationList(BuildContext context) {
-    final people = _tab == 1;
-    final source = people ? widget.store.contacts : widget.store.chats;
+    final source = widget.store.chats;
     final store = widget.store;
     final contacts = source
         .where(
           (c) =>
               c.name.toLowerCase().contains(_query.toLowerCase()) &&
-              (people ||
-                  _filter == 0 ||
+              (_filter == 0 ||
                   (_filter == 1 && store.hasUnread(c)) ||
                   (_filter == 2 && store.isFavorite(c))),
         )
         .toList();
     final colors = Theme.of(context).colorScheme;
     return Column(
-      key: ValueKey(_tab),
+      key: const ValueKey('chats'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
@@ -247,7 +204,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      people ? 'Your people' : 'Loop Chat',
+                      'Loop Chat',
                       style: const TextStyle(
                         fontSize: 28,
                         fontWeight: FontWeight.w800,
@@ -256,9 +213,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      people
-                          ? 'A good conversation starts here.'
-                          : 'Good conversations, all together.',
+                      'Good conversations, all together.',
                       style: TextStyle(
                         color: colors.onSurfaceVariant,
                         fontSize: 12,
@@ -286,12 +241,8 @@ class _HomeScreenState extends State<HomeScreen> {
             key: const Key('search'),
             controller: _search,
             onChanged: (value) => setState(() => _query = value),
-            onSubmitted: people ? (_) => _findByPhone() : null,
-            keyboardType: people ? TextInputType.text : null,
             decoration: InputDecoration(
-              hintText: people
-                  ? 'Search name or phone number'
-                  : 'Search conversations',
+              hintText: 'Search conversations',
               prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: _query.isEmpty
                   ? null
@@ -306,42 +257,31 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        if (people)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-            child: FilledButton.tonalIcon(
-              key: const Key('find-by-phone'),
-              onPressed: _lookingUp ? null : _findByPhone,
-              icon: const Icon(Icons.person_search_outlined),
-              label: Text(_lookingUp ? 'Looking up…' : 'Find by phone'),
-            ),
-          ),
-        if (!people)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 18),
-            child: Wrap(
-              spacing: 8,
-              children: [
-                for (var i = 0; i < 3; i++)
-                  ChoiceChip(
-                    label: Text(['All chats', 'Unread', 'Favorites'][i]),
-                    selected: _filter == i,
-                    onSelected: (_) => setState(() => _filter = i),
-                    showCheckmark: false,
-                    side: BorderSide.none,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
-                    ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 18),
+          child: Wrap(
+            spacing: 8,
+            children: [
+              for (var i = 0; i < 3; i++)
+                ChoiceChip(
+                  label: Text(['All chats', 'Unread', 'Favorites'][i]),
+                  selected: _filter == i,
+                  onSelected: (_) => setState(() => _filter = i),
+                  showCheckmark: false,
+                  side: BorderSide.none,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 26),
           child: Row(
             children: [
               Text(
-                people ? 'CONTACTS' : 'MESSAGES',
+                'MESSAGES',
                 style: TextStyle(
                   color: colors.onSurfaceVariant,
                   fontSize: 10,
@@ -359,9 +299,9 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 10),
         Expanded(
-          child: store.chatsLoading && !people && contacts.isEmpty
+          child: store.chatsLoading && contacts.isEmpty
               ? const Center(child: CircularProgressIndicator())
-              : store.chatsError != null && !people
+              : store.chatsError != null
               ? Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -382,9 +322,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   title: _query.isNotEmpty
                       ? 'No matches'
                       : 'You’re all caught up',
-                  message: people
-                      ? 'Enter their full phone number and tap Find by phone.'
-                      : _query.isNotEmpty
+                  message: _query.isNotEmpty
                       ? 'Try another name.'
                       : 'Start a conversation from the People tab.',
                   icon: Icons.chat_bubble_outline_rounded,
@@ -398,15 +336,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     final selected = _selectedContact?.id == contact.id;
                     final unread = store.hasUnread(contact);
                     final favorite = store.isFavorite(contact);
-                    final conversation = contact.conversation;
+                    final conversation = contact.conversation!;
                     return Reveal(
-                      key: ValueKey(
-                        '${people ? 'person' : 'chat'}-${contact.id}',
-                      ),
+                      key: ValueKey('chat-${contact.id}'),
                       child: Material(
                         color: selected
                             ? colors.primaryContainer.withValues(alpha: .5)
-                            : unread && !people
+                            : unread
                             ? colors.primaryContainer.withValues(alpha: .24)
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(22),
@@ -451,9 +387,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           subtitle: Padding(
                             padding: const EdgeInsets.only(top: 6),
                             child: Text(
-                              people
-                                  ? contact.bio
-                                  : store.chatPreview(conversation!),
+                              store.chatPreview(conversation),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -462,50 +396,33 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ),
                           ),
-                          trailing: people
-                              ? IconButton(
-                                  tooltip: favorite
-                                      ? 'Remove favorite'
-                                      : 'Add favorite',
-                                  onPressed: () {
-                                    HapticFeedback.lightImpact();
-                                    widget.store.toggleFavorite(contact);
-                                  },
-                                  icon: Icon(
-                                    favorite
-                                        ? Icons.star_rounded
-                                        : Icons.star_border_rounded,
-                                    color: colors.primary,
-                                  ),
-                                )
-                              : Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Text(
-                                      timeLabel(conversation!.time),
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: colors.onSurfaceVariant,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    if (unread)
-                                      Badge(
-                                        smallSize: 8,
-                                        backgroundColor: colors.primary,
-                                      )
-                                    else if (conversation.lastSenderId ==
-                                        store.uid)
-                                      Icon(
-                                        conversation.isRead
-                                            ? Icons.done_all_rounded
-                                            : Icons.check_rounded,
-                                        size: 16,
-                                        color: colors.primary,
-                                      ),
-                                  ],
+                          trailing: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                timeLabel(conversation.time),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: colors.onSurfaceVariant,
                                 ),
+                              ),
+                              const SizedBox(height: 8),
+                              if (unread)
+                                Badge(
+                                  smallSize: 8,
+                                  backgroundColor: colors.primary,
+                                )
+                              else if (conversation.lastSenderId == store.uid)
+                                Icon(
+                                  conversation.isRead
+                                      ? Icons.done_all_rounded
+                                      : Icons.check_rounded,
+                                  size: 16,
+                                  color: colors.primary,
+                                ),
+                            ],
+                          ),
                           onTap: () => _openChat(contact),
                         ),
                       ),

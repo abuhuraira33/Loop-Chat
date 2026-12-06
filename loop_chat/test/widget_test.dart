@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:loop_chat/chat_models.dart';
 import 'package:loop_chat/screens/home_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -231,7 +232,9 @@ void main() {
   testWidgets('profile editing, theme, exact number discovery and sign out', (
     tester,
   ) async {
-    await openApp(tester);
+    final backend = TestBackend();
+    await openApp(tester, backend: backend);
+    expect(backend.activeFriendListeners, 1);
     await tester.tap(find.text('You'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Edit profile'));
@@ -258,6 +261,8 @@ void main() {
     await tester.enterText(search, otherNumber);
     await tester.tap(lookup);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Message'));
+    await tester.pumpAndSettle();
     expect(find.text('Start a little conversation'), findsOneWidget);
     expect(find.text('Zain Malik'), findsOneWidget);
     await tester.pageBack();
@@ -267,7 +272,79 @@ void main() {
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('phone-input')), findsOneWidget);
+    expect(backend.activeFriendListeners, 0);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a sent request appears in Outgoing and acceptance updates Friends live',
+    (tester) async {
+      final backend = TestBackend();
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('search')), otherNumber);
+      await tester.tap(find.byKey(const Key('find-by-phone')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Friend'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text('Add Friend'), findsNothing);
+      await tester.tap(find.text('Requests'));
+      await tester.pumpAndSettle();
+      expect(find.text('Outgoing'), findsOneWidget);
+      expect(find.text(other.name), findsOneWidget);
+      expect(find.text('Accept'), findsNothing);
+
+      await tester.tap(find.text('Friends'));
+      await tester.pumpAndSettle();
+      expect(find.text('Accepted friends will appear here.'), findsOneWidget);
+      await backend.respond(other.uid, owner.uid, FriendRequestStatus.accepted);
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsOneWidget);
+      await tester.tap(find.text('Message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Start a little conversation'), findsOneWidget);
+    },
+  );
+
+  testWidgets('incoming requests update live and can be accepted or rejected', (
+    tester,
+  ) async {
+    final backend = TestBackend();
+    await openApp(tester, backend: backend);
+    await tester.tap(find.text('People'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Requests'));
+    await tester.pumpAndSettle();
+    expect(find.text('No incoming requests.'), findsOneWidget);
+
+    await backend.sendRequest(other, ownerProfile);
+    await tester.pumpAndSettle();
+    expect(find.text(other.name), findsOneWidget);
+    await tester.tap(find.text('Accept'));
+    await tester.pumpAndSettle();
+    expect(find.text('Accepted'), findsOneWidget);
+    await tester.tap(find.text('Friends'));
+    await tester.pumpAndSettle();
+    expect(find.text(other.name), findsOneWidget);
+
+    await backend.sendRequest(friend, ownerProfile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Requests'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reject'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rejected'), findsOneWidget);
+    expect(find.text('Accept'), findsNothing);
+    await tester.tap(find.text('Friends'));
+    await tester.pumpAndSettle();
+    expect(find.text(friend.name), findsNothing);
+    expect(find.text(other.name), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(backend.activeFriendListeners, 0);
   });
 
   testWidgets('desktop uses a navigation rail', (tester) async {

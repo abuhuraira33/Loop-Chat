@@ -33,6 +33,10 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(uid);
     }
 
+    function friendRequestPath(pairId) {
+      return /databases/$(database)/documents/friendRequests/$(pairId);
+    }
+
     function directId(first, second) {
       return first < second ? first + '~' + second : second + '~' + first;
     }
@@ -68,7 +72,8 @@ service cloud.firestore {
 
     match /profiles/{uid} {
       allow get: if signedIn() && (owns(uid)
-        || exists(chatPath(directId(uid, request.auth.uid))));
+        || exists(chatPath(directId(uid, request.auth.uid)))
+        || get(friendRequestPath(directId(uid, request.auth.uid))).data.status == 'accepted');
       allow create, update: if owns(uid) && validProfile(request.resource.data);
     }
 
@@ -76,16 +81,52 @@ service cloud.firestore {
       function validEntry(data) {
         return signedIn() && validPhone(phone) && phone == request.auth.token.phone_number
           && data.keys().hasAll(['uid', 'displayName'])
-          && data.keys().hasOnly(['uid', 'displayName'])
+          && data.keys().hasOnly(['uid', 'displayName', 'photoUrl'])
           && data.uid == request.auth.uid
           && getAfter(userPath(data.uid)).data.phoneNumber == phone
-          && getAfter(profilePath(data.uid)).data.displayName == data.displayName;
+          && getAfter(profilePath(data.uid)).data.displayName == data.displayName
+          && (!('photoUrl' in data)
+            || data.photoUrl == getAfter(profilePath(data.uid)).data.photoUrl);
       }
 
       allow get: if signedIn() && validPhone(phone) && validPhone(request.auth.token.phone_number)
         && exists(userPath(request.auth.uid));
       allow create: if validEntry(request.resource.data);
       allow update: if validEntry(request.resource.data) && resource.data.uid == request.auth.uid;
+    }
+
+    match /friendRequests/{pairId} {
+      function canCheckMissing() {
+        let pair = pairId.split('~');
+        return resource == null && pair.size() == 2
+          && validUid(pair[0]) && validUid(pair[1])
+          && pair[0] < pair[1] && request.auth.uid in pair;
+      }
+
+      function validRequest(data) {
+        let fields = ['participants', 'senderId', 'receiverId', 'status',
+          'senderName', 'receiverName', 'createdAt', 'respondedAt'];
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+          && data.senderId == request.auth.uid && validUid(data.senderId)
+          && validUid(data.receiverId) && data.senderId != data.receiverId
+          && pairId == directId(data.senderId, data.receiverId)
+          && data.participants == pairId.split('~')
+          && data.status == 'pending' && data.createdAt == request.time
+          && data.respondedAt == null
+          && data.senderName is string && data.receiverName is string
+          && exists(userPath(data.senderId)) && exists(userPath(data.receiverId))
+          && data.senderName == get(profilePath(data.senderId)).data.displayName
+          && data.receiverName == get(profilePath(data.receiverId)).data.displayName;
+      }
+
+      allow get: if signedIn() && (canCheckMissing() || member(resource.data));
+      allow list: if member(resource.data);
+      allow create: if signedIn() && validRequest(request.resource.data);
+      allow update: if signedIn() && request.auth.uid == resource.data.receiverId
+        && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt'])
+        && request.resource.data.status in ['accepted', 'rejected']
+        && request.resource.data.respondedAt == request.time;
     }
 
     match /chats/{chatId} {

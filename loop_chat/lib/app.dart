@@ -7,6 +7,7 @@ import 'screens/home_screen.dart';
 import 'screens/profile_setup_screen.dart';
 import 'services/errors.dart';
 import 'services/firestore_chat.dart';
+import 'services/firestore_friend_requests.dart';
 import 'services/phone_auth.dart';
 import 'theme.dart';
 import 'widgets/shared.dart';
@@ -18,12 +19,14 @@ class LoopChatApp extends StatefulWidget {
     required this.preferences,
     required this.profiles,
     required this.messaging,
+    required this.friendRequests,
   });
 
   final PhoneAuth auth;
   final LoopPreferences preferences;
   final Profiles profiles;
   final Messaging messaging;
+  final FriendRequests friendRequests;
 
   Widget _themedApp(Widget home) => AnimatedBuilder(
     animation: preferences,
@@ -90,6 +93,7 @@ class _SignedInState extends State<_SignedIn> {
     auth: widget.app.auth,
     profiles: widget.app.profiles,
     messaging: widget.app.messaging,
+    friendRequests: widget.app.friendRequests,
     preferences: widget.app.preferences,
   );
 

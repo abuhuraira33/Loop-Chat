@@ -7,6 +7,7 @@ import 'chat_models.dart';
 import 'preferences.dart';
 import 'services/errors.dart';
 import 'services/firestore_chat.dart';
+import 'services/firestore_friend_requests.dart';
 import 'services/phone_auth.dart';
 
 class Contact {
@@ -18,6 +19,13 @@ class Contact {
   String get id => profile.uid;
   String get name => profile.name;
   String get bio => profile.bio;
+  ImageProvider? get photo {
+    final uri = Uri.tryParse(profile.photoUrl);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
+        ? NetworkImage(uri.toString())
+        : null;
+  }
+
   Color get color => const Color(0xFFCFE5DE);
 }
 
@@ -27,10 +35,12 @@ class ChatStore extends ChangeNotifier {
     required PhoneAuth auth,
     required Profiles profiles,
     required Messaging messaging,
+    required FriendRequests friendRequests,
     required this.preferences,
   }) : _auth = auth,
        _profiles = profiles,
-       _messaging = messaging {
+       _messaging = messaging,
+       _friendService = friendRequests {
     unawaited(connect());
   }
 
@@ -38,11 +48,16 @@ class ChatStore extends ChangeNotifier {
   final PhoneAuth _auth;
   final Profiles _profiles;
   final Messaging _messaging;
+  final FriendRequests _friendService;
   final LoopPreferences preferences;
   final _contacts = <String, Contact>{};
   final _peerSubscriptions = <String, StreamSubscription<Profile>>{};
   StreamSubscription<Profile>? _ownSubscription;
   StreamSubscription<List<Conversation>>? _chatsSubscription;
+  StreamSubscription<List<FriendRequest>>? _friendSubscription;
+  Map<String, FriendRequest> _requests = {};
+  bool friendsLoading = true;
+  String? friendsError;
   List<Conversation> _conversations = [];
   bool _disposed = false;
   bool ready = false;
@@ -95,6 +110,20 @@ class ChatStore extends ChangeNotifier {
   }
 
   int get unreadCount => chats.where(hasUnread).length;
+
+  FriendRequest? requestFor(String peerId) => _requests[peerId];
+
+  List<FriendRequest> get incomingRequests =>
+      _requests.values.where((request) => request.receiverId == uid).toList();
+
+  List<FriendRequest> get outgoingRequests =>
+      _requests.values.where((request) => request.senderId == uid).toList();
+
+  List<Contact> get friends => [
+    for (final entry in _requests.entries)
+      if (entry.value.status == FriendRequestStatus.accepted)
+        _contacts[entry.key]!,
+  ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
   Future<void> connect() async {
     if (connecting || ready || needsProfileSetup) return;
@@ -156,6 +185,77 @@ class ChatStore extends ChangeNotifier {
           },
         );
     retryChats();
+    retryFriends();
+  }
+
+  void retryFriends() {
+    if (_disposed || signingOut || !ready) return;
+    _stopFriends();
+    friendsLoading = true;
+    friendsError = null;
+    _friendSubscription = _friendService
+        .watchRequests(uid)
+        .listen(
+          (requests) {
+            _requests = {
+              for (final request in requests) request.peerId(uid): request,
+            };
+            for (final entry in _requests.entries) {
+              final request = entry.value;
+              if (request.status != FriendRequestStatus.accepted) continue;
+              final peer = _contacts.putIfAbsent(
+                entry.key,
+                () => Contact(
+                  Profile(
+                    uid: entry.key,
+                    name: request.senderId == uid
+                        ? request.receiverName
+                        : request.senderName,
+                  ),
+                ),
+              );
+              _watchPeer(peer);
+            }
+            friendsLoading = false;
+            friendsError = null;
+            _changed();
+          },
+          onError: (Object error) {
+            friendsLoading = false;
+            friendsError = serviceError(
+              error,
+              'Could not load friend requests.',
+            );
+            _changed();
+          },
+        );
+    _changed();
+  }
+
+  void _stopFriends() {
+    final subscription = _friendSubscription;
+    _friendSubscription = null;
+    unawaited(subscription?.cancel());
+  }
+
+  Future<void> sendFriendRequest(Contact contact) async {
+    if (contact.id == uid) throw ArgumentError('You cannot add yourself.');
+    final profile = _ownProfile;
+    if (profile == null || signingOut) {
+      throw StateError('Your profile is unavailable.');
+    }
+    if (_requests.containsKey(contact.id)) return;
+    await _friendService.sendRequest(profile, contact.profile);
+  }
+
+  Future<void> respondToFriendRequest(
+    FriendRequest request,
+    FriendRequestStatus status,
+  ) async {
+    if (request.receiverId != uid || signingOut) {
+      throw StateError('Only the recipient can respond to this request.');
+    }
+    await _friendService.respond(uid, request.senderId, status);
   }
 
   void retryChats() {
@@ -177,13 +277,7 @@ class ChatStore extends ChangeNotifier {
                     Contact(Profile(uid: chat.peerId, name: 'Loop Chat user')),
               );
               contact.conversation = chat;
-              _peerSubscriptions.putIfAbsent(
-                contact.id,
-                () => _profiles.watchProfile(contact.id).listen((profile) {
-                  contact.profile = profile;
-                  _changed();
-                }, onError: (Object _) {}),
-              );
+              _watchPeer(contact);
             }
             chatsLoading = false;
             chatsError = null;
@@ -198,12 +292,25 @@ class ChatStore extends ChangeNotifier {
     _changed();
   }
 
+  void _watchPeer(Contact contact) {
+    _peerSubscriptions.putIfAbsent(
+      contact.id,
+      () => _profiles.watchProfile(contact.id).listen((profile) {
+        contact.profile = profile;
+        _changed();
+      }, onError: (Object _) {}),
+    );
+  }
+
   Future<Contact?> findContact(String number) async {
     final profile = await _profiles.findByPhone(number);
     if (profile == null || _disposed) return null;
     if (profile.uid == uid) throw StateError('This is your own number.');
     final contact = _contacts.putIfAbsent(profile.uid, () => Contact(profile));
-    if (contact.conversation == null) contact.profile = profile;
+    if (contact.conversation == null &&
+        requestFor(contact.id)?.status != FriendRequestStatus.accepted) {
+      contact.profile = profile;
+    }
     _changed();
     return contact;
   }
@@ -244,10 +351,14 @@ class ChatStore extends ChangeNotifier {
     if (signingOut) return;
     signingOut = true;
     _changed();
+    var signedOut = false;
     try {
+      _stopFriends();
       await _auth.signOut();
+      signedOut = true;
     } finally {
       signingOut = false;
+      if (!signedOut) retryFriends();
       _changed();
     }
   }
@@ -259,6 +370,7 @@ class ChatStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _stopFriends();
     unawaited(_ownSubscription?.cancel());
     unawaited(_chatsSubscription?.cancel());
     for (final subscription in _peerSubscriptions.values) {

@@ -8,6 +8,7 @@ import 'app.dart';
 import 'firebase_options.dart';
 import 'preferences.dart';
 import 'services/firestore_chat.dart';
+import 'services/firestore_friend_requests.dart';
 import 'services/phone_auth.dart';
 
 Future<void> main() async {
@@ -24,6 +25,7 @@ Future<void> main() async {
         preferences: preferences,
         profiles: FirestoreProfiles(db),
         messaging: FirestoreMessaging(db),
+        friendRequests: FirestoreFriendRequests(db),
       ),
     );
   } catch (_) {

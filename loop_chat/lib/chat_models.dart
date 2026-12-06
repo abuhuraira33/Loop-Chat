@@ -1,9 +1,46 @@
 class Profile {
-  const Profile({required this.uid, required this.name, this.bio = ''});
+  const Profile({
+    required this.uid,
+    required this.name,
+    this.bio = '',
+    this.photoUrl = '',
+  });
 
   final String uid;
   final String name;
   final String bio;
+  final String photoUrl;
+}
+
+enum FriendRequestStatus {
+  pending('Pending'),
+  accepted('Accepted'),
+  rejected('Rejected');
+
+  const FriendRequestStatus(this.label);
+  final String label;
+}
+
+class FriendRequest {
+  const FriendRequest({
+    required this.senderId,
+    required this.receiverId,
+    required this.status,
+    required this.senderName,
+    required this.receiverName,
+    required this.createdAt,
+    this.respondedAt,
+  });
+
+  final String senderId;
+  final String receiverId;
+  final FriendRequestStatus status;
+  final String senderName;
+  final String receiverName;
+  final DateTime? createdAt;
+  final DateTime? respondedAt;
+
+  String peerId(String uid) => uid == senderId ? receiverId : senderId;
 }
 
 class Conversation {

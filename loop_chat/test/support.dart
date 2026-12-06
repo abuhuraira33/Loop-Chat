@@ -6,10 +6,16 @@ import 'package:loop_chat/app.dart';
 import 'package:loop_chat/chat_models.dart';
 import 'package:loop_chat/preferences.dart';
 import 'package:loop_chat/services/firestore_chat.dart';
+import 'package:loop_chat/services/firestore_friend_requests.dart';
 import 'package:loop_chat/services/phone_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const owner = PhoneSession('owner', '+923001234567');
+const ownerProfile = Profile(
+  uid: 'owner',
+  name: 'Existing Loop User',
+  bio: 'Already set up',
+);
 const friend = Profile(
   uid: 'friend',
   name: 'Abdul Ahad',
@@ -74,14 +80,10 @@ class TestAuth implements PhoneAuth {
   }
 }
 
-class TestBackend implements Profiles, Messaging {
+class TestBackend implements Profiles, Messaging, FriendRequests {
   TestBackend({bool hasProfile = true}) {
     if (hasProfile) {
-      _profiles[owner.uid] = const Profile(
-        uid: 'owner',
-        name: 'Existing Loop User',
-        bio: 'Already set up',
-      );
+      _profiles[owner.uid] = ownerProfile;
     }
   }
 
@@ -89,6 +91,9 @@ class TestBackend implements Profiles, Messaging {
   final _numbers = {friendNumber: friend.uid, otherNumber: other.uid};
   final _profileChanges = StreamController<Profile>.broadcast();
   final _chatsChanged = StreamController<void>.broadcast();
+  final _friendChanges = StreamController<void>.broadcast();
+  final _requests = <String, FriendRequest>{};
+  int activeFriendListeners = 0;
   final _messages = <String, List<Message>>{
     directChatId(owner.uid, friend.uid): [
       Message(
@@ -215,6 +220,66 @@ class TestBackend implements Profiles, Messaging {
     ];
     _chatsChanged.add(null);
   }
+
+  @override
+  Stream<List<FriendRequest>> watchRequests(String uid) =>
+      Stream.multi((controller) {
+        List<FriendRequest> requests() => _requests.values
+            .where(
+              (request) => request.senderId == uid || request.receiverId == uid,
+            )
+            .toList();
+        activeFriendListeners++;
+        final subscription = _friendChanges.stream.listen(
+          (_) => controller.addSync(requests()),
+        );
+        controller.onCancel = () {
+          activeFriendListeners--;
+          return subscription.cancel();
+        };
+        controller.add(requests());
+      });
+
+  @override
+  Future<void> sendRequest(Profile sender, Profile receiver) async {
+    final id = directChatId(sender.uid, receiver.uid);
+    _requests.putIfAbsent(
+      id,
+      () => FriendRequest(
+        senderId: sender.uid,
+        receiverId: receiver.uid,
+        senderName: sender.name,
+        receiverName: receiver.name,
+        status: FriendRequestStatus.pending,
+        createdAt: DateTime.now(),
+      ),
+    );
+    _friendChanges.add(null);
+  }
+
+  @override
+  Future<void> respond(
+    String uid,
+    String peerId,
+    FriendRequestStatus status,
+  ) async {
+    final id = directChatId(uid, peerId);
+    final request = _requests[id];
+    if (request == null || request.receiverId != uid) {
+      throw StateError('Not the receiver.');
+    }
+    if (request.status != FriendRequestStatus.pending) return;
+    _requests[id] = FriendRequest(
+      senderId: request.senderId,
+      receiverId: request.receiverId,
+      senderName: request.senderName,
+      receiverName: request.receiverName,
+      status: status,
+      createdAt: request.createdAt,
+      respondedAt: DateTime.now(),
+    );
+    _friendChanges.add(null);
+  }
 }
 
 Future<Widget> testApp({TestAuth? auth, TestBackend? backend}) async {
@@ -224,5 +289,6 @@ Future<Widget> testApp({TestAuth? auth, TestBackend? backend}) async {
     preferences: LoopPreferences(await SharedPreferences.getInstance()),
     profiles: data,
     messaging: data,
+    friendRequests: data,
   );
 }

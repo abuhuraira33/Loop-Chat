@@ -44,6 +44,7 @@ function write(path, values, { timestamps = [], merge = false } = {}) {
   const fields = Object.fromEntries(Object.entries(values).map(([key, value]) => [
     key, Array.isArray(value)
       ? { arrayValue: { values: value.map((part) => ({ stringValue: part })) } }
+      : value === null ? { nullValue: null }
       : typeof value === 'boolean' ? { booleanValue: value } : { stringValue: value },
   ]));
   return {
@@ -92,15 +93,89 @@ function send(user, peer, chat, id, { create = false, sender = user.uid, text = 
   );
 }
 
-function query(user, uid) {
+function query(user, uid, collectionId = 'chats') {
   return request(user, ':runQuery', {
     method: 'POST',
     body: { structuredQuery: {
-      from: [{ collectionId: 'chats' }],
+      from: [{ collectionId }],
       where: { fieldFilter: { field: { fieldPath: 'participants' }, op: 'ARRAY_CONTAINS', value: { stringValue: uid } } },
     } },
   });
 }
+
+const requestPath = (first, second) => `friendRequests/${[first.uid, second.uid].sort().join('~')}`;
+
+function sendFriendRequest(sender, receiver, actor = sender, overrides = {}, path = requestPath(sender, receiver)) {
+  return commit(actor, write(path, {
+    participants: [sender.uid, receiver.uid].sort(),
+    senderId: sender.uid, receiverId: receiver.uid, status: 'pending',
+    senderName: sender.uid, receiverName: receiver.uid, respondedAt: null, ...overrides,
+  }, { timestamps: ['createdAt'] }));
+}
+
+function respond(actor, path, value, extra = {}) {
+  return commit(actor, write(path, { status: value, ...extra }, { merge: true, timestamps: ['respondedAt'] }));
+}
+
+test('friend requests are private, canonical and can only be answered by the receiver', async () => {
+  const sender = { uid: 'friend_a', phone: '+923001234571' };
+  const receiver = { uid: 'friend_b', phone: '+923001234572' };
+  const outside = { uid: 'friend_c', phone: '+923001234573' };
+  for (const user of [sender, receiver, outside]) await status(await register(user), 200);
+  const path = requestPath(sender, receiver);
+
+  await status(await request(sender, `/${path}`), 404);
+  await status(await request(outside, `/${path}`), 403);
+  await status(await sendFriendRequest(sender, sender), 403);
+  await status(await sendFriendRequest(sender, { uid: 'no_profile' }), 403);
+  await status(await sendFriendRequest(sender, receiver, outside), 403);
+  await status(await sendFriendRequest(sender, receiver, sender, { senderName: 'Spoofed' }), 403);
+  await status(await sendFriendRequest(sender, receiver, sender, { phone: sender.phone }), 403);
+  await status(await sendFriendRequest(sender, receiver, sender, {}, 'friendRequests/friend_b~friend_a'), 403);
+  await status(await sendFriendRequest(sender, receiver), 200);
+  await status(await sendFriendRequest(sender, receiver), 403);
+  await status(await sendFriendRequest(receiver, sender), 403);
+
+  const incoming = await status(await query(receiver, receiver.uid, 'friendRequests'), 200);
+  assert.equal(incoming.find(({ document }) => document?.name.endsWith(path)).document.fields.status.stringValue, 'pending');
+  await status(await query(outside, receiver.uid, 'friendRequests'), 403);
+  await status(await request(outside, `/${path}`), 403);
+  await status(await request(receiver, `/profiles/${sender.uid}`), 403);
+  await status(await respond(sender, path, 'accepted'), 403);
+  await status(await respond(sender, path, 'rejected'), 403);
+  await status(await respond(outside, path, 'accepted'), 403);
+  await status(await respond(receiver, path, 'accepted', { senderName: 'Changed' }), 403);
+  await status(await respond(receiver, path, 'accepted'), 200);
+
+  for (const [viewer, peer] of [[sender, receiver], [receiver, sender]]) {
+    const rows = await status(await query(viewer, viewer.uid, 'friendRequests'), 200);
+    assert.equal(rows.find(({ document }) => document?.name.endsWith(path)).document.fields.status.stringValue, 'accepted');
+    await status(await request(viewer, `/profiles/${peer.uid}`), 200);
+    await status(await request(viewer, `/users/${peer.uid}`), 403);
+  }
+  await status(await respond(receiver, path, 'pending'), 403);
+  await status(await request(receiver, `/${path}`, { method: 'DELETE' }), 403);
+});
+
+test('simultaneous requests share one document and a rejection is terminal', async () => {
+  const first = { uid: 'parallel_a', phone: '+923001234574' };
+  const second = { uid: 'parallel_b', phone: '+923001234575' };
+  for (const user of [first, second]) await status(await register(user), 200);
+  const responses = await Promise.all([
+    sendFriendRequest(first, second),
+    sendFriendRequest(second, first),
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 403]);
+  const path = requestPath(first, second);
+  const pending = await status(await request(first, `/${path}`), 200);
+  const receiver = pending.fields.receiverId.stringValue === first.uid ? first : second;
+  await status(await respond(receiver, path, 'rejected'), 200);
+  const rejected = await status(await request(second, `/${path}`), 200);
+  assert.equal(rejected.fields.status.stringValue, 'rejected');
+  await status(await respond(receiver, path, 'accepted'), 403);
+  await status(await sendFriendRequest(first, second), 403);
+  await status(await sendFriendRequest(second, first), 403);
+});
 
 test('registered accounts can trade messages while outsiders and invalid writes are denied', async () => {
   for (const user of [alice, bob, eve]) await status(await register(user), 200);
