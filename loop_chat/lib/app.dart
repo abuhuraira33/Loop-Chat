@@ -10,6 +10,7 @@ import 'services/firestore_chat.dart';
 import 'services/firestore_friend_requests.dart';
 import 'services/phone_auth.dart';
 import 'theme.dart';
+import 'widgets/friend_request_notifications.dart';
 import 'widgets/shared.dart';
 
 class LoopChatApp extends StatefulWidget {
@@ -28,17 +29,19 @@ class LoopChatApp extends StatefulWidget {
   final Messaging messaging;
   final FriendRequests friendRequests;
 
-  Widget _themedApp(Widget home) => AnimatedBuilder(
-    animation: preferences,
-    builder: (context, _) => MaterialApp(
-      title: 'Loop Chat',
-      debugShowCheckedModeBanner: false,
-      theme: LoopTheme.light(preferences.accentColor),
-      darkTheme: LoopTheme.dark(preferences.accentColor),
-      themeMode: preferences.themeMode,
-      home: home,
-    ),
-  );
+  Widget _themedApp(Widget home, {TransitionBuilder? builder}) =>
+      AnimatedBuilder(
+        animation: preferences,
+        builder: (context, _) => MaterialApp(
+          title: 'Loop Chat',
+          debugShowCheckedModeBanner: false,
+          theme: LoopTheme.light(preferences.accentColor),
+          darkTheme: LoopTheme.dark(preferences.accentColor),
+          themeMode: preferences.themeMode,
+          home: home,
+          builder: builder,
+        ),
+      );
 
   @override
   State<LoopChatApp> createState() => _LoopChatAppState();
@@ -88,6 +91,8 @@ class _SignedIn extends StatefulWidget {
 }
 
 class _SignedInState extends State<_SignedIn> {
+  final _peopleVisible = ValueNotifier(false);
+
   late final store = ChatStore(
     session: widget.session,
     auth: widget.app.auth,
@@ -99,6 +104,7 @@ class _SignedInState extends State<_SignedIn> {
 
   @override
   void dispose() {
+    _peopleVisible.dispose();
     store.dispose();
     super.dispose();
   }
@@ -108,7 +114,13 @@ class _SignedInState extends State<_SignedIn> {
     AnimatedBuilder(
       animation: store,
       builder: (context, _) {
-        if (store.ready) return HomeScreen(store: store);
+        if (store.ready) {
+          return HomeScreen(
+            store: store,
+            onPeopleVisibilityChanged: (visible) =>
+                _peopleVisible.value = visible,
+          );
+        }
         if (store.needsProfileSetup) return ProfileSetupScreen(store: store);
         if (store.connectionError case final error?) {
           return _Problem(
@@ -138,6 +150,11 @@ class _SignedInState extends State<_SignedIn> {
         }
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
       },
+    ),
+    builder: (_, navigator) => FriendRequestNotifications(
+      store: store,
+      peopleVisible: _peopleVisible,
+      child: navigator!,
     ),
   );
 }

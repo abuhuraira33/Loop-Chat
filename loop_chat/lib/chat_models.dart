@@ -46,6 +46,8 @@ class FriendRequest {
 
   String peerId(String uid) => uid == senderId ? receiverId : senderId;
 
+  (String, DateTime?) get attemptKey => (senderId, createdAt);
+
   DateTime? get retryAt => status == FriendRequestStatus.rejected
       ? respondedAt?.toUtc().add(friendRequestCooldown)
       : null;

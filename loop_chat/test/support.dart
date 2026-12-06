@@ -94,6 +94,8 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   final _friendChanges = StreamController<void>.broadcast();
   final _requests = <String, FriendRequest>{};
   DateTime Function() requestClock = DateTime.now;
+  Completer<void>? friendResponseGate;
+  int friendResponses = 0;
   int activeFriendListeners = 0;
   final _messages = <String, List<Message>>{
     directChatId(owner.uid, friend.uid): [
@@ -265,6 +267,8 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
     FriendRequestStatus status, {
     DateTime? expectedCreatedAt,
   }) async {
+    friendResponses++;
+    await friendResponseGate?.future;
     final id = directChatId(uid, peerId);
     final request = _requests[id];
     if (request == null || request.receiverId != uid) {

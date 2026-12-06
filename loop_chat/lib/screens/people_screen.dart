@@ -6,6 +6,7 @@ import '../chat_models.dart';
 import '../chat_store.dart';
 import '../services/errors.dart';
 import '../services/phone_auth.dart';
+import '../widgets/friend_request_actions.dart';
 import '../widgets/shared.dart';
 
 enum _PeopleView {
@@ -116,36 +117,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
     }
   }
 
-  List<Widget> _responseActions(FriendRequest request) {
-    final peer = request.senderId;
-    return [
-      FilledButton(
-        onPressed: _busyPeers.contains(peer)
-            ? null
-            : () => _changeRequest(
-                peer,
-                () => _store.respondToFriendRequest(
-                  request,
-                  FriendRequestStatus.accepted,
-                ),
-              ),
-        child: const Text('Accept'),
-      ),
-      OutlinedButton(
-        onPressed: _busyPeers.contains(peer)
-            ? null
-            : () => _changeRequest(
-                peer,
-                () => _store.respondToFriendRequest(
-                  request,
-                  FriendRequestStatus.rejected,
-                ),
-              ),
-        child: const Text('Reject'),
-      ),
-    ];
-  }
-
   Widget _card({
     required String name,
     String? status,
@@ -243,15 +214,25 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   Widget _foundContact(Contact contact, DateTime now) {
     final request = _store.requestFor(contact.id);
+    final incoming =
+        request?.status == FriendRequestStatus.pending &&
+            request?.receiverId == _store.uid
+        ? request
+        : null;
     return _card(
       name: contact.name,
-      status: request == null
+      status: incoming != null
+          ? 'Incoming Friend Request'
+          : request == null
           ? null
           : request.status == FriendRequestStatus.accepted
           ? 'Friends'
           : _requestStatus(request, now),
       contact: contact,
+      photo: incoming == null ? null : _store.requestSenderPhoto(incoming),
       actions: [
+        if (incoming != null)
+          FriendRequestActions(store: _store, request: incoming),
         if (request == null || request.canRetryAt(now))
           FilledButton(
             onPressed:
@@ -273,11 +254,20 @@ class _PeopleScreenState extends State<PeopleScreen> {
     );
   }
 
-  List<Widget> _findPeople(DateTime now) {
+  List<Contact> _searchResults(Set<String> pendingSenders) {
+    if (_view != _PeopleView.find) return [];
+    if (_result case final result?) return [result];
     final query = _search.text.trim().toLowerCase();
-    final known = _store.contacts.where(
-      (contact) => contact.name.toLowerCase().contains(query),
-    );
+    return _store.contacts
+        .where(
+          (contact) => query.isEmpty
+              ? !pendingSenders.contains(contact.id)
+              : contact.name.toLowerCase().contains(query),
+        )
+        .toList();
+  }
+
+  List<Widget> _findPeople(DateTime now, List<Contact> results) {
     return [
       TextField(
         key: const Key('search'),
@@ -306,10 +296,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
         ),
       ),
       const SizedBox(height: 8),
-      if (_result case final result?)
-        _foundContact(result, now)
-      else
-        for (final contact in known) _foundContact(contact, now),
+      for (final contact in results) _foundContact(contact, now),
     ];
   }
 
@@ -367,9 +354,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
     final now = DateTime.now();
     final incoming = _store.incomingRequests;
     final outgoing = _store.outgoingRequests;
-    final pending = incoming.where(
-      (request) => request.status == FriendRequestStatus.pending,
-    );
+    final pending = _store.pendingIncomingRequests.toList();
+    final searchResults = _searchResults({
+      for (final request in pending) request.senderId,
+    });
+    final displayedInSearch = {for (final contact in searchResults) contact.id};
     _scheduleCooldownRefresh(now, [...incoming, ...outgoing]);
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 40),
@@ -412,11 +401,14 @@ class _PeopleScreenState extends State<PeopleScreen> {
           ),
           const SizedBox(height: 6),
           for (final request in pending)
-            _card(
-              name: request.senderName,
-              photo: _store.requestSenderPhoto(request),
-              actions: _responseActions(request),
-            ),
+            if (!displayedInSearch.contains(request.senderId))
+              _card(
+                name: request.senderName,
+                photo: _store.requestSenderPhoto(request),
+                actions: [
+                  FriendRequestActions(store: _store, request: request),
+                ],
+              ),
           const SizedBox(height: 12),
         ],
         Wrap(
@@ -446,7 +438,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
           ),
         ],
         if (_store.friendsLoading) const LinearProgressIndicator(),
-        if (_view == _PeopleView.find) ..._findPeople(now),
+        if (_view == _PeopleView.find) ..._findPeople(now, searchResults),
         if (!_store.friendsLoading && _store.friendsError == null)
           ...switch (_view) {
             _PeopleView.find => <Widget>[],

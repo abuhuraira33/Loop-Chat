@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:loop_chat/chat_models.dart';
+import 'package:loop_chat/screens/chat_screen.dart';
 import 'package:loop_chat/screens/home_screen.dart';
 import 'package:loop_chat/widgets/shared.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -447,6 +448,187 @@ void main() {
     expect(find.text('Hello from People'), findsOneWidget);
     expect(backend.requestsFor(owner.uid), isEmpty);
   });
+
+  testWidgets(
+    'active chat queues incoming requests and accepts or rejects in place',
+    (tester) async {
+      final backend = TestBackend();
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text(friend.name));
+      await tester.pumpAndSettle();
+      final chat = find.byType(ChatScreen);
+      final input = find.byKey(const Key('message-input'));
+      final banner = find.byKey(const Key('friend-request-banner'));
+      Finder inBanner(String label) =>
+          find.descendant(of: banner, matching: find.text(label));
+      await tester.enterText(input, 'Unsent chat draft');
+      await tester.pump();
+
+      final now = DateTime.now();
+      backend.requestClock = () => now;
+      await backend.sendRequest(friend, ownerProfile);
+      await tester.pumpAndSettle();
+      expect(banner, findsOneWidget);
+      expect(inBanner(friend.name), findsOneWidget);
+      expect(
+        tester.getBottomLeft(banner).dy,
+        lessThanOrEqualTo(tester.getTopLeft(chat).dy),
+      );
+      expect(
+        tester.widget<TextField>(input).controller!.text,
+        'Unsent chat draft',
+      );
+
+      backend.requestClock = () => now.add(const Duration(seconds: 1));
+      await backend.sendRequest(other, ownerProfile);
+      await tester.pumpAndSettle();
+      expect(inBanner(friend.name), findsOneWidget);
+      expect(inBanner(other.name), findsNothing);
+
+      final gate = Completer<void>();
+      backend.friendResponseGate = gate;
+      await tester.tap(inBanner('Accept'));
+      await tester.pump();
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.descendant(
+                of: banner,
+                matching: find.widgetWithText(FilledButton, 'Accept'),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.descendant(
+                of: banner,
+                matching: find.widgetWithText(OutlinedButton, 'Reject'),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(backend.friendResponses, 1);
+      gate.complete();
+      backend.friendResponseGate = null;
+      await tester.pumpAndSettle();
+      expect(inBanner(other.name), findsOneWidget);
+      expect(inBanner(friend.name), findsNothing);
+      expect(chat, findsOneWidget);
+
+      await tester.tap(inBanner('Reject'));
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(chat, findsOneWidget);
+      expect(
+        tester.widget<TextField>(input).controller!.text,
+        'Unsent chat draft',
+      );
+      final requests = backend.requestsFor(owner.uid);
+      expect(
+        requests.firstWhere((request) => request.senderId == friend.uid).status,
+        FriendRequestStatus.accepted,
+      );
+      final rejected = requests.firstWhere(
+        (request) => request.senderId == other.uid,
+      );
+      expect(rejected.status, FriendRequestStatus.rejected);
+      expect(rejected.retryAt, isNotNull);
+      expect(backend.friendResponses, 2);
+    },
+  );
+
+  testWidgets(
+    'People search shows one actionable incoming card and a separate Message action',
+    (tester) async {
+      final backend = TestBackend();
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+      await backend.sendRequest(other, ownerProfile);
+      await tester.pumpAndSettle();
+      final banner = find.byKey(const Key('friend-request-banner'));
+      expect(banner, findsNothing);
+      expect(find.text('Incoming requests'), findsOneWidget);
+      expect(find.text(other.name), findsOneWidget);
+      expect(find.text('Accept'), findsOneWidget);
+
+      final search = find.byKey(const Key('search'));
+      final lookup = find.byKey(const Key('find-by-phone'));
+      await tester.ensureVisible(search);
+      await tester.enterText(search, otherNumber);
+      await tester.ensureVisible(lookup);
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(find.text('Incoming Friend Request'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
+      expect(find.text('Add Friend'), findsNothing);
+      expect(find.text(other.name), findsOneWidget);
+      expect(find.text('Accept'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
+      expect(find.text('Message'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Message'));
+      await tester.tap(find.text('Message'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(banner, findsOneWidget);
+      expect(
+        backend.requestsFor(owner.uid).single.status,
+        FriendRequestStatus.pending,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(find.text('Incoming Friend Request'), findsOneWidget);
+      await tester.ensureVisible(find.text('Accept'));
+      await tester.tap(find.text('Accept'));
+      await tester.pumpAndSettle();
+      expect(find.text('Incoming Friend Request'), findsNothing);
+      expect(find.byKey(const Key('pending-request-count')), findsNothing);
+      expect(
+        backend.requestsFor(owner.uid).single.status,
+        FriendRequestStatus.accepted,
+      );
+    },
+  );
+
+  testWidgets(
+    'dismissed requests stay quiet across chat navigation and later snapshots',
+    (tester) async {
+      final backend = TestBackend();
+      await openApp(tester, backend: backend);
+      final banner = find.byKey(const Key('friend-request-banner'));
+      await backend.sendRequest(friend, ownerProfile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('dismiss-friend-request-banner')));
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      await tester.tap(find.text(friend.name));
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+
+      await backend.sendRequest(other, ownerProfile);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: banner, matching: find.text(other.name)),
+        findsOneWidget,
+      );
+      await backend.respond(owner.uid, other.uid, FriendRequestStatus.accepted);
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(
+        backend
+            .requestsFor(owner.uid)
+            .firstWhere((request) => request.senderId == friend.uid)
+            .status,
+        FriendRequestStatus.pending,
+      );
+    },
+  );
 
   testWidgets('desktop uses a navigation rail', (tester) async {
     await openApp(tester, size: const Size(1200, 900));

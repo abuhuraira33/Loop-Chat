@@ -58,6 +58,7 @@ class ChatStore extends ChangeNotifier {
   StreamSubscription<List<Conversation>>? _chatsSubscription;
   StreamSubscription<List<FriendRequest>>? _friendSubscription;
   Map<String, FriendRequest> _requests = {};
+  final _respondingTo = <(String, DateTime?)>{};
   bool friendsLoading = true;
   String? friendsError;
   List<Conversation> _conversations = [];
@@ -117,6 +118,15 @@ class ChatStore extends ChangeNotifier {
 
   List<FriendRequest> get incomingRequests =>
       _requests.values.where((request) => request.receiverId == uid).toList();
+
+  Iterable<FriendRequest> get pendingIncomingRequests => _requests.values.where(
+    (request) =>
+        request.receiverId == uid &&
+        request.status == FriendRequestStatus.pending,
+  );
+
+  bool isRespondingTo(FriendRequest request) =>
+      _respondingTo.contains(request.attemptKey);
 
   List<FriendRequest> get outgoingRequests =>
       _requests.values.where((request) => request.senderId == uid).toList();
@@ -206,6 +216,9 @@ class ChatStore extends ChangeNotifier {
             _requests = {
               for (final request in requests) request.peerId(uid): request,
             };
+            _respondingTo.retainAll(
+              pendingIncomingRequests.map((request) => request.attemptKey),
+            );
             for (final entry in _requests.entries) {
               final request = entry.value;
               if (request.status != FriendRequestStatus.accepted) continue;
@@ -262,12 +275,28 @@ class ChatStore extends ChangeNotifier {
     if (request.receiverId != uid || signingOut) {
       throw StateError('Only the recipient can respond to this request.');
     }
-    await _friendService.respond(
-      uid,
-      request.senderId,
-      status,
-      expectedCreatedAt: request.createdAt,
-    );
+    final current = requestFor(request.senderId);
+    if (current == null ||
+        current.receiverId != uid ||
+        current.status != FriendRequestStatus.pending ||
+        current.attemptKey != request.attemptKey ||
+        !_respondingTo.add(request.attemptKey)) {
+      return;
+    }
+    _changed();
+    try {
+      await _friendService.respond(
+        uid,
+        request.senderId,
+        status,
+        expectedCreatedAt: request.createdAt,
+      );
+      // Keep both surfaces disabled until the request stream reflects the response.
+    } catch (_) {
+      _respondingTo.remove(request.attemptKey);
+      _changed();
+      rethrow;
+    }
   }
 
   void retryChats() {

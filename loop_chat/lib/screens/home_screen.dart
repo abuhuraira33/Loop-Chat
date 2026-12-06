@@ -6,8 +6,13 @@ import 'people_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.store});
+  const HomeScreen({
+    super.key,
+    required this.store,
+    this.onPeopleVisibilityChanged,
+  });
   final ChatStore store;
+  final ValueChanged<bool>? onPeopleVisibilityChanged;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -19,6 +24,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _search = TextEditingController();
   String _query = '';
   Contact? _selectedContact;
+  bool _peopleVisible = false;
 
   @override
   void dispose() {
@@ -42,10 +48,22 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _reportPeopleVisibility(bool visible) {
+    if (visible == _peopleVisible) return;
+    _peopleVisible = visible;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _peopleVisible == visible) {
+        widget.onPeopleVisibilityChanged?.call(visible);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.store,
     builder: (context, _) {
+      final isCurrent = ModalRoute.isCurrentOf(context) ?? false;
+      _reportPeopleVisibility(isCurrent && _tab == 1);
       final wide = MediaQuery.sizeOf(context).width >= 760;
       final list = _tab == 1
           ? PeopleScreen(
