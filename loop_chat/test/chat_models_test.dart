@@ -7,6 +7,24 @@ import 'package:loop_chat/services/phone_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test(
+    'removed rejected contacts are stored per account and contact',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final preferences = LoopPreferences(prefs);
+      addTearDown(preferences.dispose);
+      expect(preferences.isRejectedContactHidden('alice', 'bob'), isFalse);
+      await preferences.hideRejectedContact('alice', 'bob');
+
+      final restored = LoopPreferences(prefs);
+      addTearDown(restored.dispose);
+      expect(restored.isRejectedContactHidden('alice', 'bob'), isTrue);
+      expect(restored.isRejectedContactHidden('bob', 'alice'), isFalse);
+      expect(restored.isRejectedContactHidden('alice', 'eve'), isFalse);
+    },
+  );
+
   test('normalizes national or international Pakistani mobile formats', () {
     for (final number in [
       '03001234567',

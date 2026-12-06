@@ -221,7 +221,7 @@ class ChatStore extends ChangeNotifier {
             );
             for (final entry in _requests.entries) {
               final request = entry.value;
-              if (request.status != FriendRequestStatus.accepted) continue;
+              if (request.status == FriendRequestStatus.pending) continue;
               final peer = _contacts.putIfAbsent(
                 entry.key,
                 () => Contact(
@@ -230,10 +230,15 @@ class ChatStore extends ChangeNotifier {
                     name: request.senderId == uid
                         ? request.receiverName
                         : request.senderName,
+                    photoUrl: request.senderId == uid
+                        ? ''
+                        : request.senderPhotoUrl,
                   ),
                 ),
               );
-              _watchPeer(peer);
+              if (request.status == FriendRequestStatus.accepted) {
+                _watchPeer(peer);
+              }
             }
             friendsLoading = false;
             friendsError = null;
@@ -366,6 +371,16 @@ class ChatStore extends ChangeNotifier {
       _messaging.markRead(uid, contact.id, ids);
 
   bool isFavorite(Contact contact) => preferences.isFavorite(uid, contact.id);
+
+  bool isRejectedContactHidden(Contact contact) =>
+      requestFor(contact.id)?.status == FriendRequestStatus.rejected &&
+      preferences.isRejectedContactHidden(uid, contact.id);
+
+  Future<void> hideRejectedContact(Contact contact) async {
+    if (requestFor(contact.id)?.status != FriendRequestStatus.rejected) return;
+    await preferences.hideRejectedContact(uid, contact.id);
+    _changed();
+  }
 
   void toggleFavorite(Contact contact) {
     preferences.toggleFavorite(uid, contact.id);

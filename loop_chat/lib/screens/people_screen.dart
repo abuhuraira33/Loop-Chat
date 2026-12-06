@@ -91,10 +91,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
     }
   }
 
-  Future<void> _changeRequest(
+  Future<void> _runContactAction(
     String peer,
-    Future<void> Function() action,
-  ) async {
+    Future<void> Function() action, {
+    String failureMessage = 'Could not update the friend request. Try again.',
+  }) async {
     if (!_busyPeers.add(peer)) return;
     setState(() {});
     try {
@@ -102,19 +103,48 @@ class _PeopleScreenState extends State<PeopleScreen> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              serviceError(
-                error,
-                'Could not update the friend request. Try again.',
-              ),
-            ),
-          ),
+          SnackBar(content: Text(serviceError(error, failureMessage))),
         );
       }
     } finally {
       if (mounted) setState(() => _busyPeers.remove(peer));
     }
+  }
+
+  Future<void> _removeRejectedContact(Contact contact) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove this user from your list?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final search = _search.text;
+    final result = _result;
+    await _runContactAction(contact.id, () async {
+      await _store.hideRejectedContact(contact);
+      if (!mounted ||
+          _search.text != search ||
+          _result != result ||
+          !_store.isRejectedContactHidden(contact)) {
+        return;
+      }
+      setState(() {
+        _search.clear();
+        _result = null;
+        _searchError = null;
+      });
+    }, failureMessage: 'Could not remove this user. Try again.');
   }
 
   Widget _card({
@@ -240,7 +270,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     _store.friendsError != null ||
                     _busyPeers.contains(contact.id)
                 ? null
-                : () => _changeRequest(
+                : () => _runContactAction(
                     contact.id,
                     () => _store.sendFriendRequest(contact),
                   ),
@@ -250,6 +280,15 @@ class _PeopleScreenState extends State<PeopleScreen> {
           onPressed: () => widget.onMessage(contact),
           child: const Text('Message'),
         ),
+        if (request?.status == FriendRequestStatus.rejected &&
+            !_store.isRejectedContactHidden(contact))
+          TextButton.icon(
+            onPressed: _busyPeers.contains(contact.id)
+                ? null
+                : () => _removeRejectedContact(contact),
+            icon: const Icon(Icons.delete_outline_rounded),
+            label: const Text('Delete'),
+          ),
       ],
     );
   }
@@ -261,7 +300,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
     return _store.contacts
         .where(
           (contact) => query.isEmpty
-              ? !pendingSenders.contains(contact.id)
+              ? !pendingSenders.contains(contact.id) &&
+                    !_store.isRejectedContactHidden(contact)
               : contact.name.toLowerCase().contains(query),
         )
         .toList();

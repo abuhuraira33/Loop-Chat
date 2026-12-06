@@ -11,6 +11,7 @@ class LoopPreferences extends ChangeNotifier {
   LoopPreferences(this._prefs);
 
   final SharedPreferences _prefs;
+  final _hiddenRejectedContacts = <String, bool>{};
 
   ThemeMode get themeMode => ThemeMode.values.firstWhere(
     (mode) => mode.index == _prefs.getInt('theme_mode'),
@@ -63,6 +64,23 @@ class LoopPreferences extends ChangeNotifier {
     final ids = _ids(key);
     if (!ids.remove(peer)) ids.add(peer);
     unawaited(_prefs.setStringList(key, ids.toList()));
+  }
+
+  bool isRejectedContactHidden(String uid, String peer) {
+    final key = 'hidden_rejected_contact:$uid:$peer';
+    return _hiddenRejectedContacts.putIfAbsent(
+      key,
+      () => _prefs.getBool(key) ?? false,
+    );
+  }
+
+  Future<void> hideRejectedContact(String uid, String peer) async {
+    if (isRejectedContactHidden(uid, peer)) return;
+    final key = 'hidden_rejected_contact:$uid:$peer';
+    if (!await _prefs.setBool(key, true)) {
+      throw StateError('Could not remove this user from the list.');
+    }
+    _hiddenRejectedContacts[key] = true;
   }
 
   bool isAfterClear(String uid, String peer, DateTime time) {

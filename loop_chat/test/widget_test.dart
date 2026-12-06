@@ -426,6 +426,98 @@ void main() {
     },
   );
 
+  testWidgets(
+    'rejected contacts appear by default and Cancel keeps them visible',
+    (tester) async {
+      final backend = TestBackend();
+      await backend.sendRequest(other, ownerProfile);
+      await backend.respond(owner.uid, other.uid, FriendRequestStatus.rejected);
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(other.name), findsOneWidget);
+      expect(
+        find.textContaining('Request rejected · Try again in'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.text('Delete'));
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove this user from your list?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text(other.name), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+      expect(
+        backend.requestsFor(owner.uid).single.status,
+        FriendRequestStatus.rejected,
+      );
+    },
+  );
+
+  testWidgets(
+    'Delete hides a rejected contact from Find People and preserves cooldown',
+    (tester) async {
+      final backend = TestBackend();
+      await backend.sendRequest(other, ownerProfile);
+      await backend.respond(owner.uid, other.uid, FriendRequestStatus.rejected);
+      final rejected = backend.requestsFor(owner.uid).single;
+
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsOneWidget);
+
+      final search = find.byKey(const Key('search'));
+      final lookup = find.byKey(const Key('find-by-phone'));
+      await tester.enterText(search, otherNumber);
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsOneWidget);
+      await tester.ensureVisible(find.text('Delete'));
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Delete'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsNothing);
+      expect(find.text(friend.name), findsOneWidget);
+      expect(backend.requestsFor(owner.uid).single, same(rejected));
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Requests'));
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsOneWidget);
+      expect(
+        find.textContaining('Request rejected · Try again in'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await openApp(tester, backend: backend);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsNothing);
+
+      await tester.enterText(search, otherNumber);
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(find.text(other.name), findsOneWidget);
+      expect(
+        find.textContaining('Request rejected · Try again in'),
+        findsOneWidget,
+      );
+      expect(find.text('Add Friend'), findsNothing);
+      expect(find.text('Message'), findsOneWidget);
+      expect(backend.requestsFor(owner.uid).single, same(rejected));
+    },
+  );
+
   testWidgets('sending a direct message leaves friend requests empty', (
     tester,
   ) async {
