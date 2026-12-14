@@ -14,31 +14,6 @@ This repository contains the full source code for a chat app that focuses on:
 
 The application code is organized inside the `loop_chat/` directory.
 
-## Project Structure
-
-```text
-Loop-Chat/
-├── .idea/
-├── loop_chat/
-│   ├── android/
-│   ├── assets/
-│   ├── docs/
-│   ├── ios/
-│   ├── lib/
-│   ├── linux/
-│   ├── macos/
-│   ├── test/
-│   ├── web/
-│   ├── windows/
-│   ├── .gitignore
-│   ├── .metadata
-│   ├── analysis_options.yaml
-│   ├── README.md
-│   ├── pubspec.lock
-│   └── pubspec.yaml
-├── .gitignore
-└── README.md
-```
 
 ## Features
 
