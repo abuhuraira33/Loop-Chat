@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand colour used by the Android 12+ system splash and the plain
+         launch window background. Matches the launcher icon. -->
+    <color name="splash_background">#147D70</color>
+</resources>

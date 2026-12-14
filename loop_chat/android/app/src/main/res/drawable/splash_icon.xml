@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Loop Chat mark: the white loop from the launcher icon, sized for the
+     Android 12+ splash screen. The platform shows this inside a 192dp circle
+     in the middle of a 288dp canvas, so the artwork is kept well inside that
+     safe area. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:pivotX="512"
+        android:pivotY="512"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M512,512 C420,400 360,350 290,350 C150,350 150,674 290,674 C360,674 420,624 512,512 C604,400 664,350 734,350 C874,350 874,674 734,674 C664,674 604,624 512,512"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="68" />
+    </group>
+</vector>
