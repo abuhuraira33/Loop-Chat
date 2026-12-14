@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../chat_models.dart';
@@ -14,8 +16,24 @@ abstract interface class Profiles {
 abstract interface class Messaging {
   Stream<List<Conversation>> watchConversations(String uid);
   Stream<List<Message>> watchMessages(String uid, String peer);
-  Future<void> send(String uid, String peer, String text);
-  Future<void> markRead(String uid, String peer, List<String> ids);
+
+  /// Writes a message without a prior server read. When [createChat] is true
+  /// the conversation summary is created too; otherwise it is only updated.
+  Future<void> send(
+    String uid,
+    String peer,
+    String text, {
+    bool createChat = false,
+  });
+
+  /// Marks messages as read. [lastMessageId] lets the conversation summary be
+  /// updated in the same batch so the unread badge clears immediately.
+  Future<void> markRead(
+    String uid,
+    String peer,
+    List<String> ids, {
+    String? lastMessageId,
+  });
 }
 
 class FirestoreProfiles implements Profiles {
@@ -30,7 +48,17 @@ class FirestoreProfiles implements Profiles {
       _db.collection('phoneDirectory');
 
   @override
-  Future<Profile?> register(PhoneSession session) {
+  Future<Profile?> register(PhoneSession session) async {
+    // Startup path: take the profile straight from the on-device cache when it
+    // is available. This avoids a server round trip (and the old transaction)
+    // before the home screen can appear. The live profile stream keeps the
+    // cached copy up to date afterwards.
+    final cached = await _cachedProfile(session.uid);
+    if (cached != null) {
+      unawaited(_touchLastSeen(session));
+      return cached;
+    }
+
     final user = _users.doc(session.uid);
     final profile = _profiles.doc(session.uid);
     final phone = _directory.doc(session.phoneNumber);
@@ -52,6 +80,30 @@ class FirestoreProfiles implements Profiles {
       });
       return existing;
     });
+  }
+
+  Future<Profile?> _cachedProfile(String uid) async {
+    try {
+      final snapshot = await _profiles
+          .doc(uid)
+          .get(const GetOptions(source: Source.cache));
+      final data = snapshot.data();
+      return data == null ? null : _readProfile(uid, data);
+    } catch (_) {
+      // No local cache (first launch, cache cleared, or persistence off).
+      return null;
+    }
+  }
+
+  /// Fire-and-forget presence update; never blocks startup.
+  Future<void> _touchLastSeen(PhoneSession session) async {
+    try {
+      await _users.doc(session.uid).update({
+        'lastSeen': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      // Offline or a missing document: the live streams still keep working.
+    }
   }
 
   @override
@@ -94,8 +146,8 @@ class FirestoreProfiles implements Profiles {
 
   Profile _readProfile(String uid, Map<String, dynamic> data) => Profile(
     uid: uid,
-    name: data['displayName'] as String,
-    bio: data['bio'] as String,
+    name: data['displayName'] as String? ?? 'Loop Chat user',
+    bio: data['bio'] as String? ?? '',
     photoUrl: data['photoUrl'] as String? ?? '',
   );
 
@@ -159,6 +211,9 @@ class FirestoreMessaging implements Messaging {
             }),
       );
 
+  /// Stable local times for writes whose server timestamp has not arrived yet.
+  final _pendingTimes = <String, DateTime>{};
+
   @override
   Stream<List<Message>> watchMessages(String uid, String peer) => _chats
       .doc(directChatId(uid, peer))
@@ -166,21 +221,47 @@ class FirestoreMessaging implements Messaging {
       .orderBy('createdAt')
       .orderBy(FieldPath.documentId)
       .snapshots()
-      .map(
-        (snapshot) => snapshot.docs.map((doc) {
+      .map((snapshot) {
+        final ids = {for (final doc in snapshot.docs) doc.id};
+        _pendingTimes.removeWhere((id, _) => !ids.contains(id));
+        var hasPending = false;
+        final messages = snapshot.docs.map((doc) {
           final value = doc.data();
+          final createdAt = value['createdAt'];
+          final DateTime time;
+          if (createdAt is Timestamp) {
+            time = createdAt.toDate();
+            _pendingTimes.remove(doc.id);
+          } else {
+            // Optimistic write: show it now with a stable local time instead
+            // of the epoch, then swap in the server time once it lands.
+            hasPending = true;
+            time = _pendingTimes.putIfAbsent(doc.id, DateTime.now);
+          }
           return Message(
             id: doc.id,
             text: value['text'] as String,
             senderId: value['senderId'] as String,
-            time: _time(value['createdAt']),
+            time: time,
             isRead: value['isRead'] as bool,
           );
-        }).toList(),
-      );
+        }).toList();
+        if (hasPending) {
+          messages.sort((a, b) {
+            final byTime = a.time.compareTo(b.time);
+            return byTime == 0 ? a.id.compareTo(b.id) : byTime;
+          });
+        }
+        return messages;
+      });
 
   @override
-  Future<void> send(String uid, String peer, String text) async {
+  Future<void> send(
+    String uid,
+    String peer,
+    String text, {
+    bool createChat = false,
+  }) async {
     final body = text.trim();
     if (body.isEmpty || body.length > maxMessageLength) {
       throw ArgumentError(
@@ -190,10 +271,11 @@ class FirestoreMessaging implements Messaging {
     final chat = _chats.doc(directChatId(uid, peer));
     final message = chat.collection('messages').doc();
     final participants = [uid, peer]..sort();
-    await _db.runTransaction((transaction) async {
-      final existing = await transaction.get(chat);
+
+    Future<void> commit({required bool create}) {
       final timestamp = FieldValue.serverTimestamp();
-      transaction.set(message, {
+      final batch = _db.batch();
+      batch.set(message, {
         'senderId': uid,
         'receiverId': peer,
         'text': body,
@@ -209,38 +291,54 @@ class FirestoreMessaging implements Messaging {
         'lastSenderId': uid,
         'lastMessageRead': false,
       };
-      if (existing.exists) {
-        transaction.update(chat, latest);
-      } else {
-        transaction.set(chat, {
+      if (create) {
+        batch.set(chat, {
           ...latest,
           'participants': participants,
           'createdAt': timestamp,
         });
+      } else {
+        batch.update(chat, latest);
       }
-    });
+      // A batch is a single atomic write with no preliminary read. Firestore
+      // applies it to the local cache immediately, so the message shows up
+      // before the server acknowledges it.
+      return batch.commit();
+    }
+
+    try {
+      await commit(create: createChat);
+    } on FirebaseException catch (error) {
+      // Another device may have changed the conversation between our snapshot
+      // and this write. Retry once with the other write shape instead of
+      // failing the send.
+      final retryAsUpdate =
+          createChat && error.code == 'permission-denied';
+      final retryAsCreate = !createChat && error.code == 'not-found';
+      if (!retryAsUpdate && !retryAsCreate) rethrow;
+      await commit(create: retryAsCreate);
+    }
   }
 
   @override
-  Future<void> markRead(String uid, String peer, List<String> ids) async {
+  Future<void> markRead(
+    String uid,
+    String peer,
+    List<String> ids, {
+    String? lastMessageId,
+  }) async {
+    if (ids.isEmpty) return;
     final chat = _chats.doc(directChatId(uid, peer));
     for (var start = 0; start < ids.length; start += 100) {
-      final batchIds = ids.skip(start).take(100).toSet();
-      await _db.runTransaction((transaction) async {
-        final snapshot = await transaction.get(chat);
-        for (final id in batchIds) {
-          transaction.update(chat.collection('messages').doc(id), {
-            'isRead': true,
-          });
-        }
-        final summary = snapshot.data();
-        if (summary != null &&
-            summary['lastSenderId'] != uid &&
-            summary['lastMessageRead'] == false &&
-            batchIds.contains(summary['lastMessageId'])) {
-          transaction.update(chat, {'lastMessageRead': true});
-        }
-      });
+      final batchIds = ids.skip(start).take(100).toList();
+      final batch = _db.batch();
+      for (final id in batchIds) {
+        batch.update(chat.collection('messages').doc(id), {'isRead': true});
+      }
+      if (lastMessageId != null && batchIds.contains(lastMessageId)) {
+        batch.update(chat, {'lastMessageRead': true});
+      }
+      await batch.commit();
     }
   }
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'chat_store.dart';
@@ -5,9 +7,11 @@ import 'preferences.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/profile_setup_screen.dart';
+import 'screens/splash_screen.dart';
 import 'services/errors.dart';
 import 'services/firestore_chat.dart';
 import 'services/firestore_friend_requests.dart';
+import 'services/notifications.dart';
 import 'services/phone_auth.dart';
 import 'theme.dart';
 import 'widgets/friend_request_notifications.dart';
@@ -21,6 +25,7 @@ class LoopChatApp extends StatefulWidget {
     required this.profiles,
     required this.messaging,
     required this.friendRequests,
+    this.notifications,
   });
 
   final PhoneAuth auth;
@@ -28,6 +33,7 @@ class LoopChatApp extends StatefulWidget {
   final Profiles profiles;
   final Messaging messaging;
   final FriendRequests friendRequests;
+  final Notifications? notifications;
 
   Widget _themedApp(Widget home, {TransitionBuilder? builder}) =>
       AnimatedBuilder(
@@ -64,9 +70,7 @@ class _LoopChatAppState extends State<LoopChatApp> {
         );
       }
       if (snapshot.connectionState == ConnectionState.waiting) {
-        return widget._themedApp(
-          const Scaffold(body: Center(child: CircularProgressIndicator())),
-        );
+        return widget._themedApp(const SplashScreen());
       }
       final session = snapshot.data;
       return session == null
@@ -90,8 +94,10 @@ class _SignedIn extends StatefulWidget {
   State<_SignedIn> createState() => _SignedInState();
 }
 
-class _SignedInState extends State<_SignedIn> {
+class _SignedInState extends State<_SignedIn> with WidgetsBindingObserver {
   final _peopleVisible = ValueNotifier(false);
+  Timer? _splashTimer;
+  bool _splashDone = false;
 
   late final store = ChatStore(
     session: widget.session,
@@ -100,10 +106,38 @@ class _SignedInState extends State<_SignedIn> {
     messaging: widget.app.messaging,
     friendRequests: widget.app.friendRequests,
     preferences: widget.app.preferences,
+    notifications: widget.app.notifications,
   );
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    store.appInForeground = true;
+    // Keep the logo up while the first conversation snapshot arrives, but never
+    // block the UI for more than a couple of seconds on a slow connection.
+    _splashTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _splashDone = true);
+    });
+    final notifications = widget.app.notifications;
+    if (notifications != null) {
+      // Initialise after sign-in so it costs nothing during startup, and route
+      // a notification tap (including a cold launch) to the right chat.
+      unawaited(
+        notifications.initialize((peerId) => store.openFromNotification(peerId)),
+      );
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    store.appInForeground = state == AppLifecycleState.resumed;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _splashTimer?.cancel();
     _peopleVisible.dispose();
     store.dispose();
     super.dispose();
@@ -115,11 +149,16 @@ class _SignedInState extends State<_SignedIn> {
       animation: store,
       builder: (context, _) {
         if (store.ready) {
-          return HomeScreen(
-            store: store,
-            onPeopleVisibilityChanged: (visible) =>
-                _peopleVisible.value = visible,
-          );
+          final waitingForChats =
+              !_splashDone && store.chatsLoading && store.chats.isEmpty;
+          if (!waitingForChats) {
+            return HomeScreen(
+              store: store,
+              onPeopleVisibilityChanged: (visible) =>
+                  _peopleVisible.value = visible,
+            );
+          }
+          return const SplashScreen();
         }
         if (store.needsProfileSetup) return ProfileSetupScreen(store: store);
         if (store.connectionError case final error?) {
@@ -148,7 +187,7 @@ class _SignedInState extends State<_SignedIn> {
                   },
           );
         }
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const SplashScreen();
       },
     ),
     builder: (_, navigator) => FriendRequestNotifications(

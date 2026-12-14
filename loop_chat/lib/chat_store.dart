@@ -8,6 +8,7 @@ import 'preferences.dart';
 import 'services/errors.dart';
 import 'services/firestore_chat.dart';
 import 'services/firestore_friend_requests.dart';
+import 'services/notifications.dart';
 import 'services/phone_auth.dart';
 
 class Contact {
@@ -39,6 +40,7 @@ class ChatStore extends ChangeNotifier {
     required Messaging messaging,
     required FriendRequests friendRequests,
     required this.preferences,
+    this.notifications,
   }) : _auth = auth,
        _profiles = profiles,
        _messaging = messaging,
@@ -52,6 +54,7 @@ class ChatStore extends ChangeNotifier {
   final Messaging _messaging;
   final FriendRequests _friendService;
   final LoopPreferences preferences;
+  final Notifications? notifications;
   final _contacts = <String, Contact>{};
   final _peerSubscriptions = <String, StreamSubscription<Profile>>{};
   StreamSubscription<Profile>? _ownSubscription;
@@ -71,6 +74,18 @@ class ChatStore extends ChangeNotifier {
   String? connectionError;
   String? chatsError;
   Profile? _ownProfile;
+
+  /// Whether the app is currently in the foreground (updated by the app shell).
+  bool appInForeground = true;
+
+  /// Chat currently on screen, used to suppress notifications for that chat.
+  String? activePeerId;
+
+  /// Set when a notification is tapped; the home screen opens this chat.
+  String? pendingOpenPeerId;
+
+  bool _chatsPrimed = false;
+  final _knownLastMessages = <String, String>{};
 
   String get uid => session.uid;
   String get phoneNumber => session.phoneNumber;
@@ -308,6 +323,7 @@ class ChatStore extends ChangeNotifier {
     unawaited(_chatsSubscription?.cancel());
     chatsLoading = true;
     chatsError = null;
+    _chatsPrimed = false;
     _chatsSubscription = _messaging
         .watchConversations(uid)
         .listen(
@@ -325,6 +341,7 @@ class ChatStore extends ChangeNotifier {
               contact.conversation = chat;
               _watchPeer(contact);
             }
+            _notifyNewMessages(items);
             chatsLoading = false;
             chatsError = null;
             _changed();
@@ -336,6 +353,56 @@ class ChatStore extends ChangeNotifier {
           },
         );
     _changed();
+  }
+
+  /// Compares each conversation with the last state we saw and raises a system
+  /// notification for genuinely new incoming messages. The first snapshot after
+  /// connecting only seeds the baseline so old unread chats do not spam.
+  void _notifyNewMessages(List<Conversation> items) {
+    if (!_chatsPrimed) {
+      _chatsPrimed = true;
+      for (final chat in items) {
+        _knownLastMessages[chat.peerId] = chat.lastMessageId;
+      }
+      return;
+    }
+    for (final chat in items) {
+      final previous = _knownLastMessages[chat.peerId];
+      _knownLastMessages[chat.peerId] = chat.lastMessageId;
+      if (previous == chat.lastMessageId) continue;
+      if (chat.lastSenderId == uid || chat.isRead) continue;
+      if (!preferences.isVisible(
+        uid,
+        chat.peerId,
+        chat.lastMessageId,
+        chat.time,
+      )) {
+        continue;
+      }
+      // No banner for the conversation the user is actively looking at.
+      if (appInForeground && activePeerId == chat.peerId) continue;
+      unawaited(
+        notifications?.showMessage(
+          peerId: chat.peerId,
+          title: _contacts[chat.peerId]?.name ?? 'Loop Chat',
+          body: chat.lastMessage,
+        ),
+      );
+    }
+  }
+
+  void setActiveChat(String? peerId) {
+    activePeerId = peerId;
+    if (peerId != null) unawaited(notifications?.cancel(peerId));
+  }
+
+  void openFromNotification(String peerId) {
+    pendingOpenPeerId = peerId;
+    _changed();
+  }
+
+  void clearPendingOpen() {
+    pendingOpenPeerId = null;
   }
 
   void _watchPeer(Contact contact) {
@@ -364,11 +431,19 @@ class ChatStore extends ChangeNotifier {
   Stream<List<Message>> watchMessages(Contact contact) =>
       _messaging.watchMessages(uid, contact.id);
 
-  Future<void> send(Contact contact, String text) =>
-      _messaging.send(uid, contact.id, text);
+  Future<void> send(Contact contact, String text) => _messaging.send(
+    uid,
+    contact.id,
+    text,
+    createChat: contact.conversation == null,
+  );
 
-  Future<void> markRead(Contact contact, List<String> ids) =>
-      _messaging.markRead(uid, contact.id, ids);
+  Future<void> markRead(Contact contact, List<String> ids) => _messaging.markRead(
+    uid,
+    contact.id,
+    ids,
+    lastMessageId: contact.conversation?.lastMessageId,
+  );
 
   bool isFavorite(Contact contact) => preferences.isFavorite(uid, contact.id);
 

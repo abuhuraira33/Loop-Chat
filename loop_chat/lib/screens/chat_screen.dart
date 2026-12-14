@@ -45,6 +45,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    widget.store.setActiveChat(widget.contact.id);
     widget.store.addListener(_subscribe);
     _subscribe();
   }
@@ -142,6 +143,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    if (widget.store.activePeerId == widget.contact.id) {
+      widget.store.setActiveChat(null);
+    }
     widget.store.removeListener(_subscribe);
     unawaited(_subscription?.cancel());
     _input.dispose();
@@ -159,17 +163,24 @@ class _ChatScreenState extends State<ChatScreen> {
       _sending = true;
       _sendError = null;
     });
+    // Clear the composer straight away and keep the keyboard up: Firestore
+    // applies the write to the local cache immediately, so the bubble appears
+    // without waiting for the network. Restore the draft if it really fails.
+    _input.clear();
     try {
       await widget.store.send(widget.contact, draft);
       if (!mounted) return;
-      if (_input.text == draft) _input.clear();
       _scrollToBottom();
       _focus.requestFocus();
     } catch (error) {
-      _sendError = serviceError(
-        error,
-        'Could not send your message. Try again.',
-      );
+      if (!mounted) return;
+      if (_input.text.isEmpty) _input.text = draft;
+      setState(() {
+        _sendError = serviceError(
+          error,
+          'Could not send your message. Try again.',
+        );
+      });
     } finally {
       if (mounted) setState(() => _sending = false);
     }

@@ -110,6 +110,8 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   };
   bool failSend = false;
   bool failProfileSave = false;
+  bool? lastSendCreatedChat;
+  String? lastMarkReadLastId;
   Completer<void>? profileSaveGate;
   int profileSaves = 0;
 
@@ -187,7 +189,13 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   }
 
   @override
-  Future<void> send(String uid, String peer, String text) async {
+  Future<void> send(
+    String uid,
+    String peer,
+    String text, {
+    bool createChat = false,
+  }) async {
+    lastSendCreatedChat = createChat;
     if (failSend) {
       throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
     }
@@ -206,7 +214,13 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   }
 
   @override
-  Future<void> markRead(String uid, String peer, List<String> ids) async {
+  Future<void> markRead(
+    String uid,
+    String peer,
+    List<String> ids, {
+    String? lastMessageId,
+  }) async {
+    lastMarkReadLastId = lastMessageId;
     final id = directChatId(uid, peer);
     _messages[id] = [
       for (final message in _messages[id] ?? <Message>[])

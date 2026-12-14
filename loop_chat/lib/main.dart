@@ -9,15 +9,19 @@ import 'firebase_options.dart';
 import 'preferences.dart';
 import 'services/firestore_chat.dart';
 import 'services/firestore_friend_requests.dart';
+import 'services/notifications.dart';
 import 'services/phone_auth.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
-    await Firebase.initializeApp(
+    // Start both initialisations together instead of one after the other.
+    final firebase = Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
-    final preferences = LoopPreferences(await SharedPreferences.getInstance());
+    final sharedPreferences = SharedPreferences.getInstance();
+    await firebase;
+    final preferences = LoopPreferences(await sharedPreferences);
     final db = FirebaseFirestore.instance;
     runApp(
       LoopChatApp(
@@ -26,6 +30,7 @@ Future<void> main() async {
         profiles: FirestoreProfiles(db),
         messaging: FirestoreMessaging(db),
         friendRequests: FirestoreFriendRequests(db),
+        notifications: LoopNotifications(),
       ),
     );
   } catch (_) {

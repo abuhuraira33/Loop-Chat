@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../chat_store.dart';
 import '../widgets/shared.dart';
@@ -39,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> {
   });
 
   Future<void> _openChat(Contact contact) async {
+    if (!mounted) return;
     if (MediaQuery.sizeOf(context).width >= 760) {
       setState(() => _selectedContact = contact);
     } else {
@@ -50,11 +53,32 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _reportPeopleVisibility(bool visible) {
     if (visible == _peopleVisible) return;
-    _peopleVisible = visible;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _peopleVisible == visible) {
+      if (mounted && _peopleVisible != visible) {
+        _peopleVisible = visible;
         widget.onPeopleVisibilityChanged?.call(visible);
       }
+    });
+  }
+
+  /// Opens the chat requested by a tapped notification once its contact has
+  /// loaded. The request survives until contacts are available.
+  void _openPendingChat() {
+    final peerId = widget.store.pendingOpenPeerId;
+    if (peerId == null) return;
+    Contact? target;
+    for (final contact in widget.store.contacts) {
+      if (contact.id == peerId) {
+        target = contact;
+        break;
+      }
+    }
+    if (target == null) return;
+    final contact = target;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.store.pendingOpenPeerId != peerId) return;
+      widget.store.clearPendingOpen();
+      unawaited(_openChat(contact));
     });
   }
 
@@ -64,6 +88,7 @@ class _HomeScreenState extends State<HomeScreen> {
     builder: (context, _) {
       final isCurrent = ModalRoute.isCurrentOf(context) ?? false;
       _reportPeopleVisibility(isCurrent && _tab == 1);
+      _openPendingChat();
       final wide = MediaQuery.sizeOf(context).width >= 760;
       final list = _tab == 1
           ? PeopleScreen(
@@ -221,9 +246,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    const Text(
                       'Loop Chat',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 28,
                         fontWeight: FontWeight.w800,
                         letterSpacing: -.8,
