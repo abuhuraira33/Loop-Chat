@@ -505,12 +505,20 @@ class ChatStore extends ChangeNotifier {
         createChat: contact.conversation == null,
       );
 
-  Future<void> sendVideo(Contact contact, Uint8List video, {String caption = ''}) =>
+  Future<void> sendVideo(
+    Contact contact,
+    Uint8List video, {
+    String caption = '',
+    String contentType = 'video/mp4',
+    String fileExtension = 'mp4',
+  }) =>
       _messaging.sendVideo(
         uid,
         contact.id,
         video,
         caption: caption,
+        contentType: contentType,
+        fileExtension: fileExtension,
         createChat: contact.conversation == null,
       );
 

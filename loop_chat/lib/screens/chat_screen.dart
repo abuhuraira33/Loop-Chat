@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:record/record.dart';
 import '../chat_models.dart';
@@ -354,7 +355,17 @@ class _ChatScreenState extends State<ChatScreen> {
         _sendingVideo = true;
         _sendError = null;
       });
-      await widget.store.sendVideo(widget.contact, bytes);
+      final name = file.name.toLowerCase();
+      final ext = name.contains('.') ? name.split('.').last : 'mp4';
+      final mime = (file.mimeType != null && file.mimeType!.startsWith('video/'))
+          ? file.mimeType!
+          : (ext == 'mov' ? 'video/quicktime' : ext == 'webm' ? 'video/webm' : 'video/mp4');
+      await widget.store.sendVideo(
+        widget.contact,
+        bytes,
+        contentType: mime,
+        fileExtension: ext,
+      );
       if (mounted) _scrollToBottom();
     } catch (error) {
       if (mounted) {
@@ -727,10 +738,29 @@ class _ChatScreenState extends State<ChatScreen> {
                                                 child: Image.network(
                                                   message.imageUrl,
                                                   width: 240,
+                                                  height: 240,
                                                   fit: BoxFit.cover,
-                                                  errorBuilder: (context, error, stackTrace) => Text(
-                                                    'Photo unavailable',
-                                                    style: TextStyle(color: mine ? colors.onPrimary : colors.onSurface),
+                                                  cacheWidth: 480,
+                                                  gaplessPlayback: true,
+                                                  loadingBuilder: (context, child, progress) {
+                                                    if (progress == null) return child;
+                                                    return SizedBox(
+                                                      width: 240,
+                                                      height: 180,
+                                                      child: Center(
+                                                        child: CircularProgressIndicator(
+                                                          strokeWidth: 2,
+                                                          color: mine ? colors.onPrimary : colors.primary,
+                                                        ),
+                                                      ),
+                                                    );
+                                                  },
+                                                  errorBuilder: (context, error, stackTrace) => SizedBox(
+                                                    width: 240,
+                                                    child: Text(
+                                                      'Photo unavailable',
+                                                      style: TextStyle(color: mine ? colors.onPrimary : colors.onSurface),
+                                                    ),
                                                   ),
                                                 ),
                                               ),
@@ -1073,88 +1103,200 @@ class _VideoMessagePlayer extends StatefulWidget {
 
 class _VideoMessagePlayerState extends State<_VideoMessagePlayer> {
   VideoPlayerController? _controller;
-  bool _loading = true;
+  bool _loading = false;
+  bool _initialized = false;
   String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    _init();
-  }
+  Future<void> _initAndPlay() async {
+    if (_loading) return;
+    final url = widget.url.trim();
+    if (url.isEmpty) {
+      setState(() => _error = 'Video unavailable');
+      return;
+    }
+    final existing = _controller;
+    if (existing != null && _initialized) {
+      if (existing.value.isPlaying) {
+        await existing.pause();
+      } else {
+        await existing.play();
+      }
+      return;
+    }
 
-  Future<void> _init() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      final controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+      final controller = VideoPlayerController.networkUrl(
+        Uri.parse(url),
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+      );
       await controller.initialize();
       controller.setLooping(false);
+      controller.addListener(_onChanged);
       if (!mounted) {
+        controller.removeListener(_onChanged);
         await controller.dispose();
         return;
       }
       setState(() {
         _controller = controller;
+        _initialized = true;
         _loading = false;
       });
-    } catch (_) {
+      await controller.play();
+    } catch (e) {
+      debugPrint('Video load failed: $e');
       if (mounted) {
         setState(() {
           _loading = false;
+          _initialized = false;
           _error = 'Video unavailable';
         });
       }
     }
   }
 
+  void _onChanged() {
+    if (!mounted) return;
+    // Avoid rebuilding the whole screen every frame; play/pause/buffering changes are enough.
+    setState(() {});
+  }
+
+  Future<void> _retry() async {
+    final old = _controller;
+    _controller = null;
+    _initialized = false;
+    old?.removeListener(_onChanged);
+    await old?.dispose();
+    if (!mounted) return;
+    setState(() => _error = null);
+    await _initAndPlay();
+  }
+
   @override
   void dispose() {
+    _controller?.removeListener(_onChanged);
     _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
+    if (_error != null) {
       return SizedBox(
         width: 240,
-        height: 160,
-        child: Center(child: CircularProgressIndicator(color: widget.foreground)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_error!, style: TextStyle(color: widget.foreground)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  onPressed: _retry,
+                  icon: Icon(Icons.refresh_rounded, color: widget.foreground),
+                  label: Text('Retry', style: TextStyle(color: widget.foreground)),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final uri = Uri.tryParse(widget.url);
+                    if (uri != null) {
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    }
+                  },
+                  icon: Icon(Icons.open_in_new_rounded, color: widget.foreground),
+                  label: Text('Open', style: TextStyle(color: widget.foreground)),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                ),
+              ],
+            ),
+          ],
+        ),
       );
     }
-    if (_error != null || _controller == null) {
-      return Text(_error ?? 'Video unavailable', style: TextStyle(color: widget.foreground));
+
+    final c = _controller;
+    if (!_initialized || c == null) {
+      return InkWell(
+        onTap: _loading ? null : _initAndPlay,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: 240,
+          height: 160,
+          decoration: BoxDecoration(
+            color: Colors.black12,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Center(
+            child: _loading
+                ? CircularProgressIndicator(color: widget.foreground)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        decoration: const BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                        padding: const EdgeInsets.all(10),
+                        child: const Icon(Icons.play_arrow_rounded, size: 36, color: Colors.white),
+                      ),
+                      const SizedBox(height: 8),
+                      Text('Tap to play video', style: TextStyle(color: widget.foreground, fontSize: 12)),
+                    ],
+                  ),
+          ),
+        ),
+      );
     }
-    final c = _controller!;
+
     return SizedBox(
       width: 240,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: AspectRatio(
-              aspectRatio: c.value.aspectRatio == 0 ? 16 / 9 : c.value.aspectRatio,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  VideoPlayer(c),
-                  IconButton(
-                    iconSize: 42,
-                    color: Colors.white,
-                    onPressed: () async {
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: AspectRatio(
+          aspectRatio: c.value.aspectRatio == 0 ? 16 / 9 : c.value.aspectRatio,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              VideoPlayer(c),
+              Positioned.fill(
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: () async {
                       if (c.value.isPlaying) {
                         await c.pause();
                       } else {
                         await c.play();
                       }
-                      if (mounted) setState(() {});
                     },
-                    icon: Icon(c.value.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_fill),
+                    child: Center(
+                      child: AnimatedOpacity(
+                        opacity: c.value.isPlaying ? 0.0 : 1.0,
+                        duration: const Duration(milliseconds: 150),
+                        child: Container(
+                          decoration: const BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            c.value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                            size: 36,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ],
+                ),
               ),
-            ),
+              if (c.value.isBuffering)
+                const Positioned(left: 0, right: 0, bottom: 0, child: LinearProgressIndicator(minHeight: 2)),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

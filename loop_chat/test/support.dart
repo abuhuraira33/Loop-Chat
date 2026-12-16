@@ -192,7 +192,7 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   }
 
   @override
-  Future<void> sendVideo(String uid, String peer, Uint8List video, {String caption = '', bool createChat = false}) async {
+  Future<void> sendVideo(String uid, String peer, Uint8List video, {String caption = '', String contentType = 'video/mp4', String fileExtension = 'mp4', bool createChat = false}) async {
     await send(uid, peer, caption.trim().isEmpty ? 'Video' : caption.trim(), createChat: createChat);
   }
 
