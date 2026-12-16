@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +9,9 @@ import '../chat_models.dart';
 import '../chat_store.dart';
 import '../services/errors.dart';
 import '../widgets/shared.dart';
+import '../platform/delete_file.dart';
+import '../platform/temp_path.dart';
+import '../platform/read_file.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
@@ -211,8 +213,7 @@ class _ChatScreenState extends State<ChatScreen> {
         }
         return;
       }
-      final path =
-          '${Directory.systemTemp.path}/loop_${DateTime.now().microsecondsSinceEpoch}.m4a';
+      final path = tempVoicePath('loop_${DateTime.now().microsecondsSinceEpoch}.m4a');
       await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.aacLc,
@@ -291,7 +292,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (path == null || duration < const Duration(milliseconds: 500)) {
         throw StateError('Record at least half a second of audio.');
       }
-      final audio = await File(path).readAsBytes();
+      final audio = await readLocalFileBytes(path);
       await widget.store.sendVoice(
         widget.contact,
         audio,
@@ -304,9 +305,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } finally {
       if (path != null) {
-        try {
-          await File(path).delete();
-        } catch (_) {}
+        await deleteLocalFile(path);
       }
       _stoppingRecording = false;
       if (mounted) setState(() => _sending = false);
