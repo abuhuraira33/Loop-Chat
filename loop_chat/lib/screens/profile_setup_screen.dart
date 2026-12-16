@@ -155,7 +155,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       ),
                     ),
                     const Text(
-                      'Photos are saved on this device.',
+                      'Your photo is shared with your Loop contacts.',
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 24),

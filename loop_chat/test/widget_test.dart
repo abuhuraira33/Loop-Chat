@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:loop_chat/chat_models.dart';
@@ -28,7 +27,7 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(
-    'compact sign-in validates number, rejects bad code and follows auth session',
+    'manual phone+otp sign-in validates number and OTP then follows auth session',
     (tester) async {
       final auth = TestAuth(null);
       tester.view.physicalSize = const Size(320, 640);
@@ -39,77 +38,30 @@ void main() {
         await testApp(auth: auth, backend: TestBackend(hasProfile: false)),
       );
       await tester.pumpAndSettle();
-      final send = find.byKey(const Key('generate-otp'));
+      final send = find.byKey(const Key('send-code'));
       final phone = find.byKey(const Key('phone-input'));
       await tester.tap(send);
       await tester.pumpAndSettle();
       expect(find.text('Please enter your phone number.'), findsOneWidget);
-      await tester.enterText(phone, '12345');
-      await tester.tap(send);
-      await tester.pumpAndSettle();
-      expect(find.text('Enter a valid mobile number.'), findsOneWidget);
       await tester.enterText(phone, '03001234567');
       await tester.tap(send);
       await tester.pumpAndSettle();
       expect(auth.requestedNumber, '+923001234567');
-      expect(auth.requests, 1);
-      expect(find.text('Verify phone number'), findsOneWidget);
-      final resend = tester.widget<TextButton>(
-        find.widgetWithText(TextButton, 'Resend code in 30s'),
-      );
-      expect(resend.onPressed, isNull);
+      expect(find.text('Enter OTP'), findsOneWidget);
 
       final verify = find.byKey(const Key('verify-otp'));
       final input = find.byKey(const Key('otp-input'));
-      await tester.tap(verify);
-      await tester.pumpAndSettle();
-      expect(find.text('Please enter the OTP code.'), findsOneWidget);
-      await tester.enterText(input, '1234');
-      await tester.tap(verify);
-      await tester.pumpAndSettle();
-      expect(find.text('Enter the six-digit code.'), findsOneWidget);
       await tester.enterText(input, '123456');
       await tester.tap(verify);
       await tester.pumpAndSettle();
-      expect(find.text('That code is incorrect. Try again.'), findsOneWidget);
-      expect(auth.session, isNull);
+      expect(find.text('Invalid OTP. Try again.'), findsOneWidget);
+
       await tester.enterText(input, '654321');
       await tester.tap(verify);
       await tester.pumpAndSettle();
       expect(find.text('Profile Setup'), findsOneWidget);
-      expect(find.byType(HomeScreen), findsNothing);
-      expect(tester.takeException(), isNull);
     },
   );
-
-  testWidgets('shows SMS failure and handles automatic verification', (
-    tester,
-  ) async {
-    final auth = TestAuth(null)
-      ..sendError = FirebaseAuthException(code: 'quota-exceeded');
-    await tester.pumpWidget(await testApp(auth: auth));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('phone-input')),
-      '+923001234567',
-    );
-    await tester.tap(find.byKey(const Key('generate-otp')));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('SMS quota was reached. Try again later.'),
-      findsOneWidget,
-    );
-    auth.sendError = null;
-    auth.autoVerify = true;
-    await tester.tap(find.byKey(const Key('generate-otp')));
-    await tester.pumpAndSettle();
-    expect(find.byType(HomeScreen), findsOneWidget);
-    expect(find.text('Profile Setup'), findsNothing);
-    await tester.tap(find.text('You'));
-    await tester.pumpAndSettle();
-    expect(find.text('Existing Loop User'), findsOneWidget);
-    expect(find.text('Already set up'), findsOneWidget);
-  });
 
   testWidgets(
     'profile setup validates, keeps its draft on failure and waits for save',

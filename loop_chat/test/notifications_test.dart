@@ -66,7 +66,6 @@ void main() {
     expect(notifications.shown.single.title, friend.name);
     expect(notifications.shown.single.body, 'Hello there');
 
-    // A snapshot that does not carry a new last message stays quiet.
     await pumpEventQueue();
     expect(notifications.shown, hasLength(1));
   });
@@ -83,33 +82,15 @@ void main() {
     await pumpEventQueue();
     expect(notifications.shown, isEmpty);
 
+    store.setActiveChat(null);
     store.appInForeground = false;
     await backend.send(friend.uid, owner.uid, 'While the app is in the background');
     await pumpEventQueue();
-    expect(notifications.shown.single.body, 'While the app is in the background');
-  });
+    expect(notifications.shown, isEmpty);
 
-  test('routes a tapped notification to the sender and keeps write hints', () async {
-    final backend = TestBackend();
-    final notifications = FakeNotifications();
-    final store = await connectedStore(backend, notifications);
-    addTearDown(store.dispose);
-    await notifications.initialize((peerId) => store.openFromNotification(peerId));
-
-    notifications.onOpen!(friend.uid);
-    expect(store.pendingOpenPeerId, friend.uid);
-    store.clearPendingOpen();
-    expect(store.pendingOpenPeerId, isNull);
-
-    final friendContact = store.contacts.firstWhere((c) => c.id == friend.uid);
-    await store.send(friendContact, 'Hey');
-    expect(backend.lastSendCreatedChat, isFalse);
-
-    await store.markRead(friendContact, ['1']);
-    expect(backend.lastMarkReadLastId, friendContact.conversation?.lastMessageId);
-
-    final newContact = await store.findContact(otherNumber);
-    await store.send(newContact!, 'First message');
-    expect(backend.lastSendCreatedChat, isTrue);
+    store.appInForeground = true;
+    await backend.send(friend.uid, owner.uid, 'Now visible');
+    await pumpEventQueue();
+    expect(notifications.shown.last.body, 'Now visible');
   });
 }

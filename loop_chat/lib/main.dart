@@ -1,39 +1,37 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app.dart';
-import 'firebase_options.dart';
 import 'preferences.dart';
-import 'services/firestore_chat.dart';
-import 'services/firestore_friend_requests.dart';
 import 'services/notifications.dart';
-import 'services/phone_auth.dart';
+import 'services/supabase_auth.dart';
+import 'services/supabase_chat.dart';
+import 'services/supabase_friend_requests.dart';
+import 'supabase_options.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
-    // Start both initialisations together instead of one after the other.
-    final firebase = Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
     final sharedPreferences = SharedPreferences.getInstance();
-    await firebase;
+    if (supabaseUrl.isEmpty || supabaseAnonKey.isEmpty) {
+      throw StateError('SUPABASE_URL and SUPABASE_ANON_KEY are required.');
+    }
+    await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey); // ignore: deprecated_member_use
     final preferences = LoopPreferences(await sharedPreferences);
-    final db = FirebaseFirestore.instance;
+    final client = Supabase.instance.client;
     runApp(
       LoopChatApp(
-        auth: FirebasePhoneAuth(FirebaseAuth.instance),
+        auth: SupabasePhoneAuth(client),
         preferences: preferences,
-        profiles: FirestoreProfiles(db),
-        messaging: FirestoreMessaging(db),
-        friendRequests: FirestoreFriendRequests(db),
+        profiles: SupabaseProfiles(client),
+        messaging: SupabaseMessaging(client),
+        friendRequests: SupabaseFriendRequests(client),
         notifications: LoopNotifications(),
       ),
     );
-  } catch (_) {
-    runApp(const StartupFailure());
+  } catch (e, st) {
+    debugPrint('LoopChat startup failed: $e\n$st');
+    runApp(StartupFailure(message: '$e'));
   }
 }

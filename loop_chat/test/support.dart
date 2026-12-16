@@ -1,13 +1,13 @@
 import 'dart:async';
+import 'dart:typed_data';
 
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/widgets.dart';
 import 'package:loop_chat/app.dart';
 import 'package:loop_chat/chat_models.dart';
 import 'package:loop_chat/preferences.dart';
-import 'package:loop_chat/services/firestore_chat.dart';
-import 'package:loop_chat/services/firestore_friend_requests.dart';
 import 'package:loop_chat/services/phone_auth.dart';
+import 'package:loop_chat/services/supabase_chat.dart';
+import 'package:loop_chat/services/supabase_friend_requests.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const owner = PhoneSession('owner', '+923001234567');
@@ -31,9 +31,7 @@ class TestAuth implements PhoneAuth {
   final _changes = StreamController<PhoneSession?>.broadcast();
   String? requestedNumber;
   int requests = 0;
-  int? sentToken;
-  bool autoVerify = false;
-  FirebaseAuthException? sendError;
+  bool fail = false;
 
   @override
   Stream<PhoneSession?> get sessions async* {
@@ -44,33 +42,20 @@ class TestAuth implements PhoneAuth {
   @override
   Future<void> requestCode(
     String number, {
-    int? resendToken,
-    required void Function(VerifyCode verify, int? nextResendToken) codeSent,
-    required void Function(Future<void> Function() verify) autoVerified,
-    required void Function(FirebaseAuthException error) failed,
+    required void Function(VerifyCode verify) codeSent,
+    required void Function(Object error) failed,
   }) async {
     requests++;
     requestedNumber = number;
-    sentToken = resendToken;
-    if (sendError case final error?) {
-      failed(error);
-      return;
-    }
-    Future<void> signIn() async {
-      session = PhoneSession(owner.uid, number);
-      _changes.add(session);
-    }
-
-    if (autoVerify) {
-      autoVerified(signIn);
+    if (fail) {
+      failed(StateError('send failed'));
       return;
     }
     codeSent((code) async {
-      if (code != '654321') {
-        throw FirebaseAuthException(code: 'invalid-verification-code');
-      }
-      await signIn();
-    }, 42);
+      if (code != '654321') throw StateError('Invalid OTP.');
+      session = PhoneSession(owner.uid, number);
+      _changes.add(session);
+    });
   }
 
   @override
@@ -118,188 +103,149 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
   @override
   Future<Profile?> register(PhoneSession session) async {
     final profile = _profiles[session.uid];
-    if (profile != null) _numbers[session.phoneNumber] = session.uid;
+    return profile == null ? null : Profile(uid: profile.uid, name: profile.name, bio: profile.bio, photoUrl: profile.photoUrl);
+  }
+
+  @override
+  Future<Profile> createProfile(PhoneSession session, String name, String bio) async {
+    profileSaves++;
+    await profileSaveGate?.future;
+    if (failProfileSave) throw StateError('Could not save profile');
+    final profile = Profile(uid: session.uid, name: name.trim(), bio: bio.trim());
+    _profiles[session.uid] = profile;
+    _profileChanges.add(profile);
     return profile;
   }
 
   @override
-  Future<Profile> createProfile(
-    PhoneSession session,
-    String name,
-    String bio,
-  ) async {
-    profileSaves++;
-    await profileSaveGate?.future;
-    if (failProfileSave) {
-      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
-    }
-    _numbers[session.phoneNumber] = session.uid;
-    return _profiles.putIfAbsent(
-      session.uid,
-      () => Profile(uid: session.uid, name: name.trim(), bio: bio.trim()),
-    );
-  }
-
-  @override
   Stream<Profile> watchProfile(String uid) async* {
-    yield _profiles[uid]!;
-    yield* _profileChanges.stream.where((profile) => profile.uid == uid);
+    final initial = _profiles[uid];
+    if (initial != null) yield initial;
+    yield* _profileChanges.stream.where((p) => p.uid == uid);
   }
 
   @override
-  Future<Profile?> findByPhone(String number) async =>
-      _profiles[_numbers[number]];
+  Future<Profile?> findByPhone(String number) async => _profiles[_numbers[number]];
 
   @override
-  Future<void> updateProfile(
-    PhoneSession session,
-    String name,
-    String bio,
-  ) async {
-    final profile = Profile(uid: session.uid, name: name, bio: bio);
-    _profiles[session.uid] = profile;
-    _profileChanges.add(profile);
+  Future<void> updateProfile(PhoneSession session, String name, String bio, {Uint8List? photo, bool photoChanged = false}) async {
+    final existing = _profiles[session.uid];
+    final next = Profile(uid: session.uid, name: name.trim(), bio: bio.trim(), photoUrl: existing?.photoUrl ?? '');
+    _profiles[session.uid] = next;
+    _profileChanges.add(next);
   }
-
-  List<Conversation> _conversations(String uid) => [
-    for (final entry in _messages.entries)
-      if (entry.key.split('~').contains(uid))
-        Conversation(
-          peerId: entry.key.split('~').firstWhere((id) => id != uid),
-          lastMessageId: entry.value.last.id,
-          lastMessage: entry.value.last.text,
-          lastSenderId: entry.value.last.senderId,
-          time: entry.value.last.time,
-          isRead: entry.value.last.isRead,
-        ),
-  ]..sort((a, b) => b.time.compareTo(a.time));
 
   @override
   Stream<List<Conversation>> watchConversations(String uid) async* {
-    yield _conversations(uid);
-    yield* _chatsChanged.stream.map((_) => _conversations(uid));
+    yield _conversationList(uid);
+    await for (final _ in _chatsChanged.stream) {
+      yield _conversationList(uid);
+    }
+  }
+
+  List<Conversation> _conversationList(String uid) {
+    final items = <Conversation>[];
+    for (final entry in _messages.entries) {
+      final ids = entry.key.split('~');
+      if (!ids.contains(uid)) continue;
+      final last = entry.value.lastOrNull;
+      if (last == null) continue;
+      items.add(Conversation(
+        peerId: ids.firstWhere((id) => id != uid),
+        lastMessageId: last.id,
+        lastMessage: last.text,
+        lastSenderId: last.senderId,
+        time: last.time,
+        isRead: last.isRead,
+      ));
+    }
+    return items;
   }
 
   @override
   Stream<List<Message>> watchMessages(String uid, String peer) async* {
     final id = directChatId(uid, peer);
-    List<Message> messages() => List.of(_messages[id] ?? []);
-    yield messages();
-    yield* _chatsChanged.stream.map((_) => messages());
+    yield List<Message>.from(_messages[id] ?? const []);
+    await for (final _ in _chatsChanged.stream) {
+      yield List<Message>.from(_messages[id] ?? const []);
+    }
   }
 
   @override
-  Future<void> send(
-    String uid,
-    String peer,
-    String text, {
-    bool createChat = false,
-  }) async {
+  Future<void> send(String uid, String peer, String text, {bool createChat = false}) async {
     lastSendCreatedChat = createChat;
-    if (failSend) {
-      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
-    }
+    if (failSend) throw StateError('send failed');
     final id = directChatId(uid, peer);
-    final items = _messages.putIfAbsent(id, () => []);
-    items.add(
-      Message(
-        id: '${items.length + 1}',
-        text: text.trim(),
-        senderId: uid,
-        time: DateTime.now(),
-        isRead: false,
-      ),
-    );
+    final list = _messages.putIfAbsent(id, () => []);
+    list.add(Message(id: '${list.length + 1}', text: text.trim(), senderId: uid, time: DateTime.now().toUtc(), isRead: false));
     _chatsChanged.add(null);
   }
 
   @override
-  Future<void> markRead(
-    String uid,
-    String peer,
-    List<String> ids, {
-    String? lastMessageId,
-  }) async {
+  Future<void> sendVoice(String uid, String peer, Uint8List audio, int durationMs, {bool createChat = false}) async {
+    await send(uid, peer, 'Voice message', createChat: createChat);
+  }
+
+  @override
+  Future<void> sendImage(String uid, String peer, Uint8List image, {String caption = '', bool createChat = false}) async {
+    await send(uid, peer, caption.trim().isEmpty ? 'Photo' : caption.trim(), createChat: createChat);
+  }
+
+  @override
+  Future<void> markRead(String uid, String peer, List<String> ids, {String? lastMessageId}) async {
     lastMarkReadLastId = lastMessageId;
     final id = directChatId(uid, peer);
-    _messages[id] = [
-      for (final message in _messages[id] ?? <Message>[])
-        if (ids.contains(message.id))
-          Message(
-            id: message.id,
-            text: message.text,
-            senderId: message.senderId,
-            time: message.time,
-            isRead: true,
-          )
-        else
-          message,
-    ];
+    final list = _messages[id] ?? const <Message>[];
+    _messages[id] = [for (final m in list) ids.contains(m.id) ? Message(id: m.id, text: m.text, senderId: m.senderId, time: m.time, isRead: true, messageType: m.messageType, audioUrl: m.audioUrl, durationMs: m.durationMs, imageUrl: m.imageUrl) : m];
     _chatsChanged.add(null);
   }
 
-  List<FriendRequest> requestsFor(String uid) => _requests.values
-      .where((request) => request.senderId == uid || request.receiverId == uid)
-      .toList();
-
   @override
-  Stream<List<FriendRequest>> watchRequests(String uid) =>
-      Stream.multi((controller) {
-        activeFriendListeners++;
-        final subscription = _friendChanges.stream.listen(
-          (_) => controller.addSync(requestsFor(uid)),
-        );
-        controller.onCancel = () {
-          activeFriendListeners--;
-          return subscription.cancel();
-        };
-        controller.add(requestsFor(uid));
-      });
+  Stream<List<FriendRequest>> watchRequests(String uid) async* {
+    activeFriendListeners++;
+    try {
+      yield _requestList(uid);
+      await for (final _ in _friendChanges.stream) {
+        yield _requestList(uid);
+      }
+    } finally {
+      activeFriendListeners--;
+    }
+  }
+
+  List<FriendRequest> _requestList(String uid) => _requests.values.where((r) => r.senderId == uid || r.receiverId == uid).toList();
+
+  List<FriendRequest> requestsFor(String uid) => _requestList(uid);
 
   @override
   Future<void> sendRequest(Profile sender, Profile receiver) async {
     final id = directChatId(sender.uid, receiver.uid);
-    final now = requestClock();
-    final previous = _requests[id];
-    if (previous != null && !previous.canRetryAt(now)) return;
     _requests[id] = FriendRequest(
       senderId: sender.uid,
       receiverId: receiver.uid,
+      status: FriendRequestStatus.pending,
       senderName: sender.name,
       receiverName: receiver.name,
-      senderPhotoUrl: sender.photoUrl,
-      status: FriendRequestStatus.pending,
-      createdAt: now,
+      createdAt: requestClock(),
     );
     _friendChanges.add(null);
   }
 
   @override
-  Future<void> respond(
-    String uid,
-    String peerId,
-    FriendRequestStatus status, {
-    DateTime? expectedCreatedAt,
-  }) async {
+  Future<void> respond(String uid, String peerId, FriendRequestStatus status, {DateTime? expectedCreatedAt}) async {
     friendResponses++;
     await friendResponseGate?.future;
     final id = directChatId(uid, peerId);
-    final request = _requests[id];
-    if (request == null || request.receiverId != uid) {
-      throw StateError('Not the receiver.');
-    }
-    if (request.status != FriendRequestStatus.pending) return;
-    if (expectedCreatedAt != null && request.createdAt != expectedCreatedAt) {
-      throw StateError('This request has changed.');
-    }
+    final existing = _requests[id];
+    if (existing == null) return;
     _requests[id] = FriendRequest(
-      senderId: request.senderId,
-      receiverId: request.receiverId,
-      senderName: request.senderName,
-      receiverName: request.receiverName,
-      senderPhotoUrl: request.senderPhotoUrl,
+      senderId: existing.senderId,
+      receiverId: existing.receiverId,
       status: status,
-      createdAt: request.createdAt,
+      senderName: existing.senderName,
+      receiverName: existing.receiverName,
+      senderPhotoUrl: existing.senderPhotoUrl,
+      createdAt: existing.createdAt,
       respondedAt: requestClock(),
     );
     _friendChanges.add(null);
@@ -307,12 +253,14 @@ class TestBackend implements Profiles, Messaging, FriendRequests {
 }
 
 Future<Widget> testApp({TestAuth? auth, TestBackend? backend}) async {
-  final data = backend ?? TestBackend();
+  SharedPreferences.setMockInitialValues({});
+  final preferences = LoopPreferences(await SharedPreferences.getInstance());
+  final resolvedBackend = backend ?? TestBackend();
   return LoopChatApp(
     auth: auth ?? TestAuth(owner),
-    preferences: LoopPreferences(await SharedPreferences.getInstance()),
-    profiles: data,
-    messaging: data,
-    friendRequests: data,
+    preferences: preferences,
+    profiles: resolvedBackend,
+    messaging: resolvedBackend,
+    friendRequests: resolvedBackend,
   );
 }

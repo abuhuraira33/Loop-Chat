@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import '../chat_store.dart';
 import '../theme.dart';
 import '../widgets/shared.dart';
@@ -11,13 +12,23 @@ class SettingsScreen extends StatelessWidget {
   final ChatStore store;
 
   Future<void> _editProfile(BuildContext context) async {
-    final result = await showDialog<(String, String)>(
+    final result = await showDialog<(String, String, Uint8List?, bool)>(
       context: context,
-      builder: (context) => _ProfileEditor(name: store.name, bio: store.bio),
+      builder: (context) => _ProfileEditor(
+        name: store.name,
+        bio: store.bio,
+        photoUrl: store.profilePhotoUrl,
+        localPhoto: store.profilePhoto,
+      ),
     );
     if (result == null || !context.mounted) return;
     try {
-      await store.updateProfile(result.$1, result.$2);
+      await store.updateProfile(
+        result.$1,
+        result.$2,
+        photo: result.$3,
+        photoChanged: result.$4,
+      );
     } catch (error) {
       if (context.mounted) {
         _showError(context, error, 'Could not save your profile.');
@@ -226,9 +237,16 @@ class SettingsScreen extends StatelessWidget {
 }
 
 class _ProfileEditor extends StatefulWidget {
-  const _ProfileEditor({required this.name, required this.bio});
+  const _ProfileEditor({
+    required this.name,
+    required this.bio,
+    required this.photoUrl,
+    required this.localPhoto,
+  });
   final String name;
   final String bio;
+  final String photoUrl;
+  final Uint8List? localPhoto;
   @override
   State<_ProfileEditor> createState() => _ProfileEditorState();
 }
@@ -237,6 +255,32 @@ class _ProfileEditorState extends State<_ProfileEditor> {
   late final _name = TextEditingController(text: widget.name);
   late final _bio = TextEditingController(text: widget.bio);
   final _form = GlobalKey<FormState>();
+  Uint8List? _photo;
+  bool _photoChanged = false;
+  bool _picking = false;
+
+  Future<void> _pickPhoto() async {
+    setState(() => _picking = true);
+    try {
+      final file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 256,
+        maxHeight: 256,
+        imageQuality: 80,
+        requestFullMetadata: false,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty || bytes.length > 256 * 1024) return;
+      setState(() {
+        _photo = bytes;
+        _photoChanged = true;
+      });
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
   @override
   void dispose() {
     _name.dispose();
@@ -252,7 +296,38 @@ class _ProfileEditorState extends State<_ProfileEditor> {
       child: Form(
         key: _form,
         child: SingleChildScrollView(
-          child: ProfileFields(name: _name, bio: _bio),
+          child: Column(
+            children: [
+              CircleAvatar(
+                radius: 34,
+                foregroundImage: _photo != null
+                    ? MemoryImage(_photo!)
+                    : (widget.photoUrl.isNotEmpty
+                          ? NetworkImage(widget.photoUrl)
+                          : (widget.localPhoto == null
+                                ? null
+                                : MemoryImage(widget.localPhoto!))),
+                child: const Icon(Icons.person),
+              ),
+              TextButton.icon(
+                onPressed: _picking ? null : _pickPhoto,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: Text(_picking ? 'Opening photos…' : 'Choose photo'),
+              ),
+              if (_photo != null ||
+                  (!_photoChanged &&
+                      (widget.photoUrl.isNotEmpty ||
+                          widget.localPhoto != null)))
+                TextButton(
+                  onPressed: () => setState(() {
+                    _photo = null;
+                    _photoChanged = true;
+                  }),
+                  child: const Text('Remove photo'),
+                ),
+              ProfileFields(name: _name, bio: _bio),
+            ],
+          ),
         ),
       ),
     ),
@@ -265,7 +340,12 @@ class _ProfileEditorState extends State<_ProfileEditor> {
         onPressed: () {
           if (_form.currentState!.validate()) {
             HapticFeedback.lightImpact();
-            Navigator.pop(context, (_name.text, _bio.text));
+            Navigator.pop(context, (
+              _name.text,
+              _bio.text,
+              _photo,
+              _photoChanged,
+            ));
           }
         },
         child: const Text('Save'),

@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 import 'chat_models.dart';
 import 'preferences.dart';
 import 'services/errors.dart';
-import 'services/firestore_chat.dart';
-import 'services/firestore_friend_requests.dart';
+import 'services/supabase_chat.dart';
+import 'services/supabase_friend_requests.dart';
 import 'services/notifications.dart';
 import 'services/phone_auth.dart';
 
@@ -74,6 +74,7 @@ class ChatStore extends ChangeNotifier {
   String? connectionError;
   String? chatsError;
   Profile? _ownProfile;
+  bool _profilePhotoMigrationStarted = false;
 
   /// Whether the app is currently in the foreground (updated by the app shell).
   bool appInForeground = true;
@@ -87,14 +88,29 @@ class ChatStore extends ChangeNotifier {
   bool _chatsPrimed = false;
   final _knownLastMessages = <String, String>{};
 
+  /// Message ids already announced on this device, so realtime updates
+  /// and an FCM push for the same message never produce two banners.
+  final _notifiedMessageIds = <String>{};
+
+  bool _markNotified(String messageId) {
+    if (messageId.isEmpty) return true;
+    if (!_notifiedMessageIds.add(messageId)) return false;
+    if (_notifiedMessageIds.length > 200) {
+      _notifiedMessageIds.remove(_notifiedMessageIds.first);
+    }
+    return true;
+  }
+
   String get uid => session.uid;
   String get phoneNumber => session.phoneNumber;
   String get name => _ownProfile?.name ?? 'Loop Chat user';
   String get bio => _ownProfile?.bio ?? '';
+  String get profilePhotoUrl => _ownProfile?.photoUrl ?? '';
   late Uint8List? profilePhoto = preferences.profilePhoto(uid);
   ImageProvider? get profilePhotoImage {
     final bytes = profilePhoto;
-    return bytes == null ? null : MemoryImage(bytes);
+    if (bytes != null) return MemoryImage(bytes);
+    return Contact.photoFromUrl(profilePhotoUrl);
   }
 
   List<Contact> get contacts =>
@@ -192,6 +208,15 @@ class ChatStore extends ChangeNotifier {
       profilePhoto = photo;
     }
     final profile = await _profiles.createProfile(session, name, bio);
+    if (photo != null) {
+      await _profiles.updateProfile(
+        session,
+        name,
+        bio,
+        photo: photo,
+        photoChanged: true,
+      );
+    }
     if (_disposed) return;
     _openProfile(profile);
   }
@@ -205,6 +230,23 @@ class ChatStore extends ChangeNotifier {
         .listen(
           (profile) {
             _ownProfile = profile;
+            final localPhoto = profilePhoto;
+            if (!_profilePhotoMigrationStarted &&
+                profile.photoUrl.isEmpty &&
+                localPhoto != null) {
+              _profilePhotoMigrationStarted = true;
+              unawaited(
+                _profiles
+                    .updateProfile(
+                      session,
+                      profile.name,
+                      profile.bio,
+                      photo: localPhoto,
+                      photoChanged: true,
+                    )
+                    .catchError((Object _) {}),
+              );
+            }
             _changed();
           },
           onError: (Object error) {
@@ -371,6 +413,12 @@ class ChatStore extends ChangeNotifier {
       _knownLastMessages[chat.peerId] = chat.lastMessageId;
       if (previous == chat.lastMessageId) continue;
       if (chat.lastSenderId == uid || chat.isRead) continue;
+      // While the app is not visible the operating system displays the FCM
+      // push. Keeping this path foreground-only avoids a second banner for the
+      // same message while the app is in the background.
+      if (!appInForeground) continue;
+      // No banner for the conversation the user is actively looking at.
+      if (activePeerId == chat.peerId) continue;
       if (!preferences.isVisible(
         uid,
         chat.peerId,
@@ -379,8 +427,7 @@ class ChatStore extends ChangeNotifier {
       )) {
         continue;
       }
-      // No banner for the conversation the user is actively looking at.
-      if (appInForeground && activePeerId == chat.peerId) continue;
+      if (!_markNotified(chat.lastMessageId)) continue;
       unawaited(
         notifications?.showMessage(
           peerId: chat.peerId,
@@ -390,6 +437,7 @@ class ChatStore extends ChangeNotifier {
       );
     }
   }
+
 
   void setActiveChat(String? peerId) {
     activePeerId = peerId;
@@ -438,12 +486,31 @@ class ChatStore extends ChangeNotifier {
     createChat: contact.conversation == null,
   );
 
-  Future<void> markRead(Contact contact, List<String> ids) => _messaging.markRead(
-    uid,
-    contact.id,
-    ids,
-    lastMessageId: contact.conversation?.lastMessageId,
-  );
+  Future<void> sendVoice(Contact contact, Uint8List audio, int durationMs) =>
+      _messaging.sendVoice(
+        uid,
+        contact.id,
+        audio,
+        durationMs,
+        createChat: contact.conversation == null,
+      );
+
+  Future<void> sendImage(Contact contact, Uint8List image, {String caption = ''}) =>
+      _messaging.sendImage(
+        uid,
+        contact.id,
+        image,
+        caption: caption,
+        createChat: contact.conversation == null,
+      );
+
+  Future<void> markRead(Contact contact, List<String> ids) =>
+      _messaging.markRead(
+        uid,
+        contact.id,
+        ids,
+        lastMessageId: contact.conversation?.lastMessageId,
+      );
 
   bool isFavorite(Contact contact) => preferences.isFavorite(uid, contact.id);
 
@@ -475,8 +542,25 @@ class ChatStore extends ChangeNotifier {
     _changed();
   }
 
-  Future<void> updateProfile(String name, String bio) =>
-      _profiles.updateProfile(session, name, bio);
+  Future<void> updateProfile(
+    String name,
+    String bio, {
+    Uint8List? photo,
+    bool photoChanged = false,
+  }) async {
+    await _profiles.updateProfile(
+      session,
+      name,
+      bio,
+      photo: photo,
+      photoChanged: photoChanged,
+    );
+    if (photoChanged) {
+      await preferences.saveProfilePhoto(uid, photo);
+      profilePhoto = photo;
+      _changed();
+    }
+  }
 
   Future<void> signOut() async {
     if (signingOut) return;

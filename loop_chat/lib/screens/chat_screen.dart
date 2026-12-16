@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:record/record.dart';
 import '../chat_models.dart';
 import '../chat_store.dart';
 import '../services/errors.dart';
@@ -28,9 +32,16 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   final _focus = FocusNode();
   final _searchController = TextEditingController();
+  final _recorder = AudioRecorder();
 
   bool _isSearching = false;
   bool _sending = false;
+  bool _sendingImage = false;
+  bool _recording = false;
+  bool _stoppingRecording = false;
+  DateTime? _recordingStartedAt;
+  Duration _recordingDuration = Duration.zero;
+  Timer? _recordingTimer;
   bool _loading = false;
   bool _reading = false;
   bool _readScheduled = false;
@@ -152,6 +163,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _scroll.dispose();
     _focus.dispose();
     _searchController.dispose();
+    _recordingTimer?.cancel();
+    unawaited(_recorder.dispose());
     super.dispose();
   }
 
@@ -164,7 +177,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _sendError = null;
     });
     // Clear the composer straight away and keep the keyboard up: Firestore
-    // applies the write to the local cache immediately, so the bubble appears
+    // apply the write to the local UI immediately, so the bubble appears
     // without waiting for the network. Restore the draft if it really fails.
     _input.clear();
     try {
@@ -183,6 +196,146 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _startVoiceRecording() async {
+    if (_sending || _recording) return;
+    try {
+      if (!await _recorder.hasPermission()) {
+        if (mounted) {
+          setState(
+            () => _sendError =
+                'Allow microphone access to record voice messages.',
+          );
+        }
+        return;
+      }
+      final path =
+          '${Directory.systemTemp.path}/loop_${DateTime.now().microsecondsSinceEpoch}.m4a';
+      await _recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 64000,
+          sampleRate: 44100,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sendError = null;
+        _recording = true;
+        _recordingStartedAt = DateTime.now();
+        _recordingDuration = Duration.zero;
+      });
+      _recordingTimer?.cancel();
+      _recordingTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        final started = _recordingStartedAt;
+        if (!mounted || started == null) return;
+        final elapsed = DateTime.now().difference(started);
+        if (elapsed >= const Duration(seconds: 120)) {
+          unawaited(_finishVoiceRecording());
+        } else {
+          setState(() => _recordingDuration = elapsed);
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _sendError = serviceError(error, 'Could not start recording.'),
+        );
+      }
+    }
+  }
+
+  Future<void> _cancelVoiceRecording() async {
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    try {
+      await _recorder.cancel();
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _recordingStartedAt = null;
+        _recordingDuration = Duration.zero;
+      });
+    }
+  }
+
+  Future<void> _finishVoiceRecording() async {
+    if (!_recording || _stoppingRecording || _sending) return;
+    _stoppingRecording = true;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    final started = _recordingStartedAt;
+    final elapsed = started == null
+        ? _recordingDuration
+        : DateTime.now().difference(started);
+    final duration = elapsed > const Duration(seconds: 120)
+        ? const Duration(seconds: 120)
+        : elapsed;
+    String? path;
+    try {
+      path = await _recorder.stop();
+      if (mounted) {
+        setState(() {
+          _recording = false;
+          _recordingStartedAt = null;
+          _recordingDuration = duration;
+          _sending = true;
+          _sendError = null;
+        });
+      }
+      if (path == null || duration < const Duration(milliseconds: 500)) {
+        throw StateError('Record at least half a second of audio.');
+      }
+      final audio = await File(path).readAsBytes();
+      await widget.store.sendVoice(
+        widget.contact,
+        audio,
+        duration.inMilliseconds,
+      );
+      if (mounted) _scrollToBottom();
+    } catch (error) {
+      if (mounted) {
+        setState(() => _sendError = voiceMessageError(error));
+      }
+    } finally {
+      if (path != null) {
+        try {
+          await File(path).delete();
+        } catch (_) {}
+      }
+      _stoppingRecording = false;
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _pickAndSendImage() async {
+    if (_sending || _sendingImage || _recording) return;
+    try {
+      final file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 82,
+        maxWidth: 1920,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _sendingImage = true;
+        _sendError = null;
+      });
+      await widget.store.sendImage(widget.contact, bytes);
+      if (mounted) _scrollToBottom();
+    } catch (error) {
+      if (mounted) {
+        setState(() => _sendError = serviceError(error, 'Could not send image. Try again.'));
+      }
+    } finally {
+      if (mounted) setState(() => _sendingImage = false);
     }
   }
 
@@ -267,28 +420,40 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _info() => showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     showDragHandle: true,
     builder: (context) => SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            PersonAvatar(
-              name: widget.contact.name,
-              color: widget.contact.color,
-              radius: 42,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              widget.contact.name,
-              style: Theme.of(
-                context,
-              ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            Text(widget.contact.bio, textAlign: TextAlign.center),
-          ],
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.72,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+          child: Column(
+            children: [
+              const SizedBox(height: 8),
+              PersonAvatar(
+                name: widget.contact.name,
+                color: widget.contact.color,
+                radius: 72,
+                photo: widget.contact.photo,
+              ),
+              const SizedBox(height: 20),
+              Text(
+                widget.contact.name,
+                style: Theme.of(context)
+                    .textTheme
+                    .headlineSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                widget.contact.bio.isEmpty ? 'No bio yet.' : widget.contact.bio,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
+              const Spacer(),
+            ],
+          ),
         ),
       ),
     ),
@@ -305,9 +470,11 @@ class _ChatScreenState extends State<ChatScreen> {
           TickerMode.valuesOf(context).enabled) {
         _queueReadReceipts();
       }
-      var messages = _messages.reversed
+      final visible = _messages
           .where((message) => store.isVisible(c.id, message.id, message.time))
-          .toList();
+          .toList()
+        ..sort((a, b) => a.time.compareTo(b.time));
+      var messages = visible.reversed.toList(); // newest-first for reverse:true (latest at bottom)
       if (_searchQuery.trim().isNotEmpty) {
         messages = messages
             .where(
@@ -345,7 +512,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   borderRadius: BorderRadius.circular(16),
                   child: Row(
                     children: [
-                      PersonAvatar(name: c.name, color: c.color, radius: 20),
+                      PersonAvatar(name: c.name, color: c.color, radius: 20, photo: c.photo),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -503,16 +670,47 @@ class _ChatScreenState extends State<ChatScreen> {
                                           CrossAxisAlignment.end,
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text(
-                                          message.text,
-                                          style: TextStyle(
-                                            fontSize: 15,
-                                            height: 1.45,
-                                            color: mine
-                                                ? colors.onPrimary
-                                                : colors.onSurface,
+                                        if (message.isVoice)
+                                          _VoiceMessagePlayer(
+                                            key: ValueKey('voice-${message.id}'),
+                                            url: message.audioUrl,
+                                            durationMs: message.durationMs,
+                                            foreground: mine ? colors.onPrimary : colors.onSurface,
+                                          )
+                                        else if (message.isImage)
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              ClipRRect(
+                                                borderRadius: BorderRadius.circular(12),
+                                                child: Image.network(
+                                                  message.imageUrl,
+                                                  width: 240,
+                                                  fit: BoxFit.cover,
+                                                  errorBuilder: (context, error, stackTrace) => Text(
+                                                    'Photo unavailable',
+                                                    style: TextStyle(color: mine ? colors.onPrimary : colors.onSurface),
+                                                  ),
+                                                ),
+                                              ),
+                                              if (message.text.isNotEmpty && message.text != 'Photo') ...[
+                                                const SizedBox(height: 6),
+                                                Text(
+                                                  message.text,
+                                                  style: TextStyle(fontSize: 15, height: 1.45, color: mine ? colors.onPrimary : colors.onSurface),
+                                                ),
+                                              ],
+                                            ],
+                                          )
+                                        else
+                                          Text(
+                                            message.text,
+                                            style: TextStyle(
+                                              fontSize: 15,
+                                              height: 1.45,
+                                              color: mine ? colors.onPrimary : colors.onSurface,
+                                            ),
                                           ),
-                                        ),
                                         const SizedBox(height: 5),
                                         Row(
                                           mainAxisSize: MainAxisSize.min,
@@ -569,49 +767,85 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Expanded(
-                          child: TextField(
-                            key: const Key('message-input'),
-                            controller: _input,
-                            focusNode: _focus,
-                            textCapitalization: TextCapitalization.sentences,
-                            minLines: 1,
-                            maxLines: 4,
-                            maxLength: maxMessageLength,
-                            textInputAction: TextInputAction.send,
-                            onSubmitted: (_) => _send(),
-                            decoration: const InputDecoration(
-                              hintText: 'Write a message…',
-                              counterText: '',
+                        if (_recording) ...[
+                          IconButton(
+                            tooltip: 'Cancel recording',
+                            onPressed: _cancelVoiceRecording,
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                          Expanded(
+                            child: Text(
+                              'Recording  ${_formatVoiceDuration(_recordingDuration)}',
+                              style: TextStyle(color: colors.error),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _input,
-                          builder: (context, value, _) => IconButton.filled(
-                            key: const Key('send-message'),
-                            tooltip: 'Send message',
-                            onPressed: _sending || value.text.trim().isEmpty
-                                ? null
-                                : _send,
-                            style: IconButton.styleFrom(
-                              minimumSize: const Size(52, 54),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(18),
+                          IconButton.filled(
+                            tooltip: 'Send voice message',
+                            onPressed: _finishVoiceRecording,
+                            icon: const Icon(Icons.send_rounded),
+                          ),
+                        ] else ...[
+                          IconButton(
+                            tooltip: 'Send image',
+                            onPressed: (_sending || _sendingImage) ? null : _pickAndSendImage,
+                            icon: _sendingImage
+                                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.image_outlined),
+                          ),
+                          Expanded(
+                            child: TextField(
+                              key: const Key('message-input'),
+                              controller: _input,
+                              focusNode: _focus,
+                              textCapitalization: TextCapitalization.sentences,
+                              minLines: 1,
+                              maxLines: 4,
+                              maxLength: maxMessageLength,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _send(),
+                              decoration: const InputDecoration(
+                                hintText: 'Write a message…',
+                                counterText: '',
                               ),
                             ),
-                            icon: _sending
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.arrow_upward_rounded),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _input,
+                            builder: (context, value, _) {
+                              final hasText = value.text.trim().isNotEmpty;
+                              if (!hasText) {
+                                return IconButton(
+                                  tooltip: 'Record voice message',
+                                  onPressed: _sending
+                                      ? null
+                                      : _startVoiceRecording,
+                                  icon: const Icon(Icons.mic_rounded),
+                                );
+                              }
+                              return IconButton.filled(
+                                key: const Key('send-message'),
+                                tooltip: 'Send message',
+                                onPressed: _sending ? null : _send,
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size(52, 54),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                ),
+                                icon: _sending
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.arrow_upward_rounded),
+                              );
+                            },
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -623,4 +857,148 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     },
   );
+}
+
+class _VoiceMessagePlayer extends StatefulWidget {
+  const _VoiceMessagePlayer({
+    super.key,
+    required this.url,
+    required this.durationMs,
+    required this.foreground,
+  });
+
+  final String url;
+  final int durationMs;
+  final Color foreground;
+
+  @override
+  State<_VoiceMessagePlayer> createState() => _VoiceMessagePlayerState();
+}
+
+class _VoiceMessagePlayerState extends State<_VoiceMessagePlayer> {
+  final _player = AudioPlayer();
+  StreamSubscription<PlayerState>? _stateSubscription;
+  StreamSubscription<Duration>? _positionSubscription;
+  bool _loaded = false;
+  bool _playing = false;
+  bool _loading = false;
+  String? _error;
+  Duration _position = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _stateSubscription = _player.playerStateStream.listen((state) {
+      if (!mounted) return;
+      setState(() {
+        _playing = state.playing;
+        if (state.processingState == ProcessingState.completed) {
+          _position = Duration.zero;
+        }
+      });
+    });
+    _positionSubscription = _player.positionStream.listen((position) {
+      if (mounted) setState(() => _position = position);
+    });
+  }
+
+  Future<void> _toggle() async {
+    if (_playing) {
+      await _player.pause();
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      if (!_loaded) {
+        await _player.setUrl(widget.url);
+        _loaded = true;
+      }
+      if (_player.processingState == ProcessingState.completed) {
+        await _player.seek(Duration.zero);
+      }
+      unawaited(
+        _player.play().catchError((Object _) {
+          if (mounted) setState(() => _error = 'Playback failed');
+        }),
+      );
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Playback failed');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_stateSubscription?.cancel());
+    unawaited(_positionSubscription?.cancel());
+    unawaited(_player.dispose());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = Duration(milliseconds: widget.durationMs);
+    final progress = duration.inMilliseconds == 0
+        ? 0.0
+        : (_position.inMilliseconds / duration.inMilliseconds)
+              .clamp(0.0, 1.0)
+              .toDouble();
+    return SizedBox(
+      width: 210,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: _loading ? null : _toggle,
+            color: widget.foreground,
+            icon: _loading
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: widget.foreground,
+                    ),
+                  )
+                : Icon(
+                    _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  ),
+          ),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 3,
+                  color: widget.foreground,
+                  backgroundColor: widget.foreground.withValues(alpha: .25),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  _error ??
+                      _formatVoiceDuration(_loaded ? _position : duration),
+                  style: TextStyle(fontSize: 11, color: widget.foreground),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 7),
+          Icon(Icons.graphic_eq_rounded, size: 20, color: widget.foreground),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatVoiceDuration(Duration duration) {
+  final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return '$minutes:$seconds';
 }

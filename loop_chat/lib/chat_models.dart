@@ -83,6 +83,10 @@ class Message {
     required this.senderId,
     required this.time,
     required this.isRead,
+    this.messageType = 'text',
+    this.audioUrl = '',
+    this.durationMs = 0,
+    this.imageUrl = '',
   });
 
   final String id;
@@ -90,6 +94,13 @@ class Message {
   final String senderId;
   final DateTime time;
   final bool isRead;
+  final String messageType;
+  final String audioUrl;
+  final int durationMs;
+  final String imageUrl;
+
+  bool get isVoice => messageType == 'audio';
+  bool get isImage => messageType == 'image';
 }
 
 const maxMessageLength = 4000;

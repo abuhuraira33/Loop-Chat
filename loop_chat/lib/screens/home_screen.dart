@@ -400,6 +400,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           leading: PersonAvatar(
                             name: contact.name,
                             color: contact.color,
+                            photo: contact.photo,
                           ),
                           title: Row(
                             children: [

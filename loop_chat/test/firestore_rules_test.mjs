@@ -211,6 +211,28 @@ test('one request per pair, with a seven-day cooldown in both directions', async
   await status(await sendFriendRequest(receiver, sender), 200);
 });
 
+test('push device documents are private and accept only a valid installation id', async () => {
+  for (const user of [alice, bob]) await status(await register(user), 200);
+  const fid = 'fid_alice_1';
+  const path = `users/${alice.uid}/devices/${fid}`;
+  const device = (extra = {}) => write(path, {
+    fid, platform: 'android', ...extra,
+  }, { timestamps: ['updatedAt'] });
+
+  await status(await commit(bob, device()), 403);
+  await status(await commit(alice, device({ fid: 'another_fid' })), 403);
+  await status(await commit(alice, device({ platform: 'ios' })), 403);
+  await status(await commit(alice, device({ extra: 'field' })), 403);
+  await status(await commit(alice, device()), 200);
+  await status(await request(alice, `/${path}`), 200);
+  await status(await request(bob, `/${path}`), 403);
+  await status(await commit(alice,
+    write(path, { platform: 'android' }, { merge: true, timestamps: ['updatedAt'] }),
+  ), 200);
+  await status(await request(alice, `/${path}`, { method: 'DELETE' }), 200);
+  await status(await request(alice, `/${path}`), 404);
+});
+
 test('registered accounts can trade messages while outsiders and invalid writes are denied', async () => {
   for (const user of [alice, bob, eve]) await status(await register(user), 200);
 

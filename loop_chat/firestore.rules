@@ -68,6 +68,23 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
       allow update: if owns(uid) && validUser(request.resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen']);
+
+      // One document per Firebase Installation ID (FID), keyed by the FID
+      // itself. The push relay (Admin SDK) reads these to wake the user's
+      // devices with FCM.
+      match /devices/{fid} {
+        function validDevice(data) {
+          return data.keys().hasAll(['fid', 'platform', 'updatedAt'])
+            && data.keys().hasOnly(['fid', 'platform', 'updatedAt'])
+            && data.fid == fid
+            && data.platform == 'android'
+            && data.updatedAt == request.time;
+        }
+
+        allow get: if owns(uid);
+        allow create, update: if owns(uid) && validDevice(request.resource.data);
+        allow delete: if owns(uid);
+      }
     }
 
     match /profiles/{uid} {
@@ -203,13 +220,23 @@ service cloud.firestore {
       match /messages/{messageId} {
         function validMessage(data) {
           let chat = getAfter(chatPath(chatId)).data;
-          return data.keys().hasAll(['senderId', 'receiverId', 'text', 'messageType', 'createdAt', 'isRead'])
-            && data.keys().hasOnly(['senderId', 'receiverId', 'text', 'messageType', 'createdAt', 'isRead'])
+          let required = ['senderId', 'receiverId', 'text', 'messageType', 'createdAt', 'isRead'];
+          let optional = ['audioUrl', 'durationMs'];
+          let validText = data.messageType == 'text'
+            && !('audioUrl' in data) && !('durationMs' in data);
+          let validAudio = data.messageType == 'audio'
+            && data.text == 'Voice message'
+            && data.audioUrl is string && data.audioUrl.size() <= 2048
+            && data.audioUrl.matches('^https://firebasestorage\\.googleapis\\.com/.*')
+            && data.durationMs is int && data.durationMs >= 500
+            && data.durationMs <= 120000;
+          return data.keys().hasAll(required)
+            && data.keys().hasOnly(required.concat(optional))
             && member(chat) && data.senderId == request.auth.uid && data.senderId != data.receiverId
             && data.receiverId in chat.participants
             && data.text is string && data.text.size() > 0 && data.text.size() <= 4000
             && data.text.matches('(?s).*[^\\s].*')
-            && data.messageType == 'text' && data.createdAt == request.time && data.isRead == false
+            && (validText || validAudio) && data.createdAt == request.time && data.isRead == false
             && chat.lastMessageId == messageId && chat.lastSenderId == data.senderId
             && chat.lastMessage == data.text && chat.lastMessageTime == request.time;
         }

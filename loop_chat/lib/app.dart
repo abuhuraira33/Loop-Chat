@@ -9,8 +9,8 @@ import 'screens/home_screen.dart';
 import 'screens/profile_setup_screen.dart';
 import 'screens/splash_screen.dart';
 import 'services/errors.dart';
-import 'services/firestore_chat.dart';
-import 'services/firestore_friend_requests.dart';
+import 'services/supabase_chat.dart';
+import 'services/supabase_friend_requests.dart';
 import 'services/notifications.dart';
 import 'services/phone_auth.dart';
 import 'theme.dart';
@@ -127,6 +127,7 @@ class _SignedInState extends State<_SignedIn> with WidgetsBindingObserver {
         notifications.initialize((peerId) => store.openFromNotification(peerId)),
       );
     }
+
   }
 
   @override
@@ -199,17 +200,19 @@ class _SignedInState extends State<_SignedIn> with WidgetsBindingObserver {
 }
 
 class StartupFailure extends StatelessWidget {
-  const StartupFailure({super.key});
+  const StartupFailure({super.key, this.message});
+
+  final String? message;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Loop Chat',
     debugShowCheckedModeBanner: false,
     theme: LoopTheme.light(),
-    home: const _Problem(
+    home: _Problem(
       title: 'Could not start Loop Chat',
       message:
-          'Firebase could not initialize. Check this app’s Firebase configuration and restart.',
+          message ?? 'Supabase could not initialize. Check SUPABASE_URL / SUPABASE_ANON_KEY and restart.',
     ),
   );
 }
