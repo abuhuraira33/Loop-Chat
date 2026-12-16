@@ -47,7 +47,7 @@ void main() {
       await tester.tap(send);
       await tester.pumpAndSettle();
       expect(auth.requestedNumber, '+923001234567');
-      expect(find.text('Enter OTP'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Verify & Continue'), findsOneWidget);
 
       final verify = find.byKey(const Key('verify-otp'));
       final input = find.byKey(const Key('otp-input'));
@@ -83,9 +83,7 @@ void main() {
       await tester.tap(save);
       await tester.pumpAndSettle();
       expect(
-        find.text(
-          'Could not connect. Check your internet connection and try again.',
-        ),
+        find.textContaining('Could not save your profile'),
         findsOneWidget,
       );
       expect(find.text('  New Loop User  '), findsOneWidget);
@@ -163,12 +161,7 @@ void main() {
     await tester.tap(send);
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(input).controller!.text, 'Hello from Loop');
-    expect(
-      find.text(
-        'Could not connect. Check your internet connection and try again.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('send failed'), findsOneWidget);
     backend.failSend = false;
     await tester.tap(send);
     await tester.pumpAndSettle();

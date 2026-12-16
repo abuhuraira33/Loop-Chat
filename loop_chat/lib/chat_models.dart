@@ -4,12 +4,14 @@ class Profile {
     required this.name,
     this.bio = '',
     this.photoUrl = '',
+    this.phoneNumber = '',
   });
 
   final String uid;
   final String name;
   final String bio;
   final String photoUrl;
+  final String phoneNumber;
 }
 
 enum FriendRequestStatus {
@@ -87,6 +89,7 @@ class Message {
     this.audioUrl = '',
     this.durationMs = 0,
     this.imageUrl = '',
+    this.videoUrl = '',
   });
 
   final String id;
@@ -98,9 +101,11 @@ class Message {
   final String audioUrl;
   final int durationMs;
   final String imageUrl;
+  final String videoUrl;
 
   bool get isVoice => messageType == 'audio';
   bool get isImage => messageType == 'image';
+  bool get isVideo => messageType == 'video';
 }
 
 const maxMessageLength = 4000;

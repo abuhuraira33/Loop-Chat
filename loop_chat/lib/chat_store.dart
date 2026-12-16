@@ -20,6 +20,7 @@ class Contact {
   String get id => profile.uid;
   String get name => profile.name;
   String get bio => profile.bio;
+  String get phoneNumber => profile.phoneNumber;
   ImageProvider? get photo => photoFromUrl(profile.photoUrl);
 
   static ImageProvider? photoFromUrl(String url) {
@@ -500,6 +501,15 @@ class ChatStore extends ChangeNotifier {
         uid,
         contact.id,
         image,
+        caption: caption,
+        createChat: contact.conversation == null,
+      );
+
+  Future<void> sendVideo(Contact contact, Uint8List video, {String caption = ''}) =>
+      _messaging.sendVideo(
+        uid,
+        contact.id,
+        video,
         caption: caption,
         createChat: contact.conversation == null,
       );

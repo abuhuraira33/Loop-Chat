@@ -159,6 +159,83 @@ class EmptyState extends StatelessWidget {
   );
 }
 
+Future<void> showPersonProfileSheet(
+  BuildContext context, {
+  required String name,
+  required Color color,
+  String bio = '',
+  String phoneNumber = '',
+  ImageProvider? photo,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (context) {
+      final textTheme = Theme.of(context).textTheme;
+      final colors = Theme.of(context).colorScheme;
+      return FractionallySizedBox(
+        heightFactor: 0.82,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
+          child: Column(
+            children: [
+              const SizedBox(height: 8),
+              PersonAvatar(name: name, color: color, radius: 72, photo: photo),
+              const SizedBox(height: 20),
+              Text(
+                name,
+                style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+                textAlign: TextAlign.center,
+              ),
+              if (phoneNumber.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  phoneNumber,
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerHighest.withValues(alpha: .45),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'ABOUT',
+                      style: TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 1.2,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      bio.isEmpty ? 'No bio yet.' : bio,
+                      style: textTheme.bodyLarge?.copyWith(height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
 String timeLabel(DateTime time) {
   final now = DateTime.now();
   final diff = now.difference(time);

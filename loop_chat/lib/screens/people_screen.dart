@@ -152,53 +152,82 @@ class _PeopleScreenState extends State<PeopleScreen> {
     String? status,
     Contact? contact,
     ImageProvider? photo,
+    String bio = '',
     required List<Widget> actions,
-  }) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              PersonAvatar(
-                name: name,
-                color: contact?.color ?? const Color(0xFFCFE5DE),
-                photo: photo ?? contact?.photo,
-                radius: 20,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(name, style: Theme.of(context).textTheme.titleMedium),
-                    if (status != null) Text(status),
-                  ],
-                ),
-              ),
-              if (contact != null)
-                IconButton(
-                  tooltip: _store.isFavorite(contact)
-                      ? 'Remove favorite'
-                      : 'Add favorite',
-                  onPressed: () => _store.toggleFavorite(contact),
-                  icon: Icon(
-                    _store.isFavorite(contact)
-                        ? Icons.star_rounded
-                        : Icons.star_border_rounded,
+  }) {
+    final avatarPhoto = photo ?? contact?.photo;
+    final openProfile = contact == null
+        ? null
+        : () => showPersonProfileSheet(
+              context,
+              name: contact.name,
+              color: contact.color,
+              bio: contact.bio,
+              phoneNumber: contact.phoneNumber,
+              photo: contact.photo,
+            );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                InkWell(
+                  onTap: openProfile,
+                  borderRadius: BorderRadius.circular(24),
+                  child: PersonAvatar(
+                    name: name,
+                    color: contact?.color ?? const Color(0xFFCFE5DE),
+                    photo: avatarPhoto,
+                    radius: 20,
                   ),
                 ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: InkWell(
+                    onTap: openProfile,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: Theme.of(context).textTheme.titleMedium),
+                        if (status != null) Text(status),
+                        if (contact != null && bio.isNotEmpty)
+                          Text(
+                            bio,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (contact != null)
+                  IconButton(
+                    tooltip: _store.isFavorite(contact)
+                        ? 'Remove favorite'
+                        : 'Add favorite',
+                    onPressed: () => _store.toggleFavorite(contact),
+                    icon: Icon(
+                      _store.isFavorite(contact)
+                          ? Icons.star_rounded
+                          : Icons.star_border_rounded,
+                    ),
+                  ),
+              ],
+            ),
+            if (actions.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(spacing: 8, runSpacing: 4, children: actions),
             ],
-          ),
-          if (actions.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Wrap(spacing: 8, runSpacing: 4, children: actions),
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   String _requestStatus(FriendRequest request, DateTime now) {
     if (request.status != FriendRequestStatus.rejected) {
@@ -251,6 +280,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
         : null;
     return _card(
       name: contact.name,
+      bio: contact.bio,
       status: incoming != null
           ? 'Incoming Friend Request'
           : request == null
@@ -279,6 +309,17 @@ class _PeopleScreenState extends State<PeopleScreen> {
         TextButton(
           onPressed: () => widget.onMessage(contact),
           child: const Text('Message'),
+        ),
+        TextButton(
+          onPressed: () => showPersonProfileSheet(
+            context,
+            name: contact.name,
+            color: contact.color,
+            bio: contact.bio,
+            phoneNumber: contact.phoneNumber,
+            photo: contact.photo,
+          ),
+          child: const Text('View profile'),
         ),
         if (request?.status == FriendRequestStatus.rejected &&
             !_store.isRejectedContactHidden(contact))
@@ -379,11 +420,23 @@ class _PeopleScreenState extends State<PeopleScreen> {
     for (final contact in _store.friends)
       _card(
         name: contact.name,
+        bio: contact.bio,
         contact: contact,
         actions: [
           FilledButton(
             onPressed: () => widget.onMessage(contact),
             child: const Text('Message'),
+          ),
+          TextButton(
+            onPressed: () => showPersonProfileSheet(
+              context,
+              name: contact.name,
+              color: contact.color,
+              bio: contact.bio,
+              phoneNumber: contact.phoneNumber,
+              photo: contact.photo,
+            ),
+            child: const Text('View profile'),
           ),
         ],
       ),

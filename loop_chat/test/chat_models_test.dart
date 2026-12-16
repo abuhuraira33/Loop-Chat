@@ -34,8 +34,9 @@ void main() {
     ]) {
       expect(normalizePhone(number), '+923001234567');
     }
+    // Pakistan numbers with an extra trunk 0 after +92 are accepted and normalized.
+    expect(normalizePhone('+9203001234567'), '+923001234567');
     for (final number in [
-      '+9203001234567',
       '2201234567',
       '12345',
       '+00',

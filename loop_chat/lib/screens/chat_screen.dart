@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:video_player/video_player.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:record/record.dart';
 import '../chat_models.dart';
@@ -39,6 +40,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _isSearching = false;
   bool _sending = false;
   bool _sendingImage = false;
+  bool _sendingVideo = false;
   bool _recording = false;
   bool _stoppingRecording = false;
   DateTime? _recordingStartedAt;
@@ -312,11 +314,11 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _pickAndSendImage() async {
-    if (_sending || _sendingImage || _recording) return;
+  Future<void> _pickAndSendImage(ImageSource source) async {
+    if (_sending || _sendingImage || _sendingVideo || _recording) return;
     try {
       final file = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
+        source: source,
         imageQuality: 82,
         maxWidth: 1920,
       );
@@ -336,6 +338,78 @@ class _ChatScreenState extends State<ChatScreen> {
     } finally {
       if (mounted) setState(() => _sendingImage = false);
     }
+  }
+
+  Future<void> _pickAndSendVideo(ImageSource source) async {
+    if (_sending || _sendingImage || _sendingVideo || _recording) return;
+    try {
+      final file = await ImagePicker().pickVideo(
+        source: source,
+        maxDuration: const Duration(minutes: 2),
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _sendingVideo = true;
+        _sendError = null;
+      });
+      await widget.store.sendVideo(widget.contact, bytes);
+      if (mounted) _scrollToBottom();
+    } catch (error) {
+      if (mounted) {
+        setState(() => _sendError = serviceError(error, 'Could not send video. Try again.'));
+      }
+    } finally {
+      if (mounted) setState(() => _sendingVideo = false);
+    }
+  }
+
+  Future<void> _showAttachmentSheet() async {
+    if (_sending || _sendingImage || _sendingVideo || _recording) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Photo from gallery'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickAndSendImage(ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take photo'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickAndSendImage(ImageSource.camera);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.video_library_outlined),
+              title: const Text('Video from gallery'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickAndSendVideo(ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.videocam_outlined),
+              title: const Text('Record video'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickAndSendVideo(ImageSource.camera);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _scrollToBottom() {
@@ -417,45 +491,13 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _info() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (context) => SafeArea(
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.72,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-          child: Column(
-            children: [
-              const SizedBox(height: 8),
-              PersonAvatar(
-                name: widget.contact.name,
-                color: widget.contact.color,
-                radius: 72,
-                photo: widget.contact.photo,
-              ),
-              const SizedBox(height: 20),
-              Text(
-                widget.contact.name,
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                widget.contact.bio.isEmpty ? 'No bio yet.' : widget.contact.bio,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              const Spacer(),
-            ],
-          ),
-        ),
-      ),
-    ),
+  void _info() => showPersonProfileSheet(
+    context,
+    name: widget.contact.name,
+    color: widget.contact.color,
+    bio: widget.contact.bio,
+    phoneNumber: widget.contact.phoneNumber,
+    photo: widget.contact.photo,
   );
 
   @override
@@ -701,6 +743,24 @@ class _ChatScreenState extends State<ChatScreen> {
                                               ],
                                             ],
                                           )
+                                        else if (message.isVideo)
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              _VideoMessagePlayer(
+                                                key: ValueKey('video-${message.id}'),
+                                                url: message.videoUrl,
+                                                foreground: mine ? colors.onPrimary : colors.onSurface,
+                                              ),
+                                              if (message.text.isNotEmpty && message.text != 'Video') ...[
+                                                const SizedBox(height: 6),
+                                                Text(
+                                                  message.text,
+                                                  style: TextStyle(fontSize: 15, height: 1.45, color: mine ? colors.onPrimary : colors.onSurface),
+                                                ),
+                                              ],
+                                            ],
+                                          )
                                         else
                                           Text(
                                             message.text,
@@ -785,11 +845,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           ),
                         ] else ...[
                           IconButton(
-                            tooltip: 'Send image',
-                            onPressed: (_sending || _sendingImage) ? null : _pickAndSendImage,
-                            icon: _sendingImage
+                            tooltip: 'Add photo or video',
+                            onPressed: (_sending || _sendingImage || _sendingVideo) ? null : _showAttachmentSheet,
+                            icon: (_sendingImage || _sendingVideo)
                                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                                : const Icon(Icons.image_outlined),
+                                : const Icon(Icons.attach_file_rounded),
                           ),
                           Expanded(
                             child: TextField(
@@ -1000,4 +1060,102 @@ String _formatVoiceDuration(Duration duration) {
   final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
   final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
   return '$minutes:$seconds';
+}
+
+class _VideoMessagePlayer extends StatefulWidget {
+  const _VideoMessagePlayer({super.key, required this.url, required this.foreground});
+  final String url;
+  final Color foreground;
+
+  @override
+  State<_VideoMessagePlayer> createState() => _VideoMessagePlayerState();
+}
+
+class _VideoMessagePlayerState extends State<_VideoMessagePlayer> {
+  VideoPlayerController? _controller;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+      await controller.initialize();
+      controller.setLooping(false);
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _controller = controller;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Video unavailable';
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return SizedBox(
+        width: 240,
+        height: 160,
+        child: Center(child: CircularProgressIndicator(color: widget.foreground)),
+      );
+    }
+    if (_error != null || _controller == null) {
+      return Text(_error ?? 'Video unavailable', style: TextStyle(color: widget.foreground));
+    }
+    final c = _controller!;
+    return SizedBox(
+      width: 240,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: AspectRatio(
+              aspectRatio: c.value.aspectRatio == 0 ? 16 / 9 : c.value.aspectRatio,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  VideoPlayer(c),
+                  IconButton(
+                    iconSize: 42,
+                    color: Colors.white,
+                    onPressed: () async {
+                      if (c.value.isPlaying) {
+                        await c.pause();
+                      } else {
+                        await c.play();
+                      }
+                      if (mounted) setState(() {});
+                    },
+                    icon: Icon(c.value.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_fill),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
